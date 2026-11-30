@@ -1,6 +1,6 @@
 # Yoriichi Tsugikuni Terminal Suite (Sun Breathing)
 
-![Yoriichi Tsugikuni Terminal Preview](assets/preview.png)
+![Yoriichi Tsugikuni Terminal Preview](assets/preview-burgundy.png)
 
 Full-stack Yoriichi Tsugikuni Linux terminal theme & interactive suite: real-time NumPy fire silhouette, 3D spinning Nichirin katana, full-screen Sun Breathing strikes, Reality Slash screen cleaver, Transparent World system cockpit, styled GNOME notifications, powerline prompt, and `tmux` popups.
 
