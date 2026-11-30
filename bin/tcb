@@ -1,0 +1,168 @@
+#!/usr/bin/env python3
+"""Total Concentration Breathing (tcb) interactive focus countdown timer."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import select
+import shutil
+import signal
+import subprocess
+import sys
+import termios
+import time
+import tty
+from pathlib import Path
+
+RST = "\033[0m"
+GOLD = "\033[38;2;245;158;11m"
+CRIMSON = "\033[38;2;220;38;38m"
+IVORY = "\033[38;2;245;239;230m"
+ASH = "\033[38;2;120;113;108m"
+BAMBOO = "\033[38;2;74;222;128m"
+TCB_STATE = Path.home() / ".cache" / "yoriichi" / "tcb_end"
+SUITE_DIR = Path(__file__).resolve().parent.parent
+SUN_NOTIFY = SUITE_DIR / "bin" / "sun-notify"
+sys.path.insert(0, str(SUITE_DIR / "lib"))
+try:
+    from slayer_stats import load_stats, rank_for_xp, record_event  # type: ignore
+except Exception:
+    load_stats = None
+    rank_for_xp = None
+    record_event = None
+
+
+def notify_styled(kind: str, detail: str) -> None:
+    if SUN_NOTIFY.is_file():
+        subprocess.run([str(SUN_NOTIFY), "--kind", kind, "--detail", detail], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+    elif shutil.which("notify-send"):
+        subprocess.run(["notify-send", "-a", "Yoriichi Tsugikuni", "☀ Total Concentration Complete", detail], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+
+
+def record_and_notify(minutes: int) -> None:
+    old_rank = None
+    if load_stats is not None and rank_for_xp is not None:
+        old_rank, _ = rank_for_xp(load_stats()["xp"])
+    notify_styled("focus", f"{minutes} min focus session")
+    if record_event is not None and rank_for_xp is not None:
+        st = record_event(xp=minutes, focus_mins=minutes)
+        new_rank, _ = rank_for_xp(st["xp"])
+        if old_rank and new_rank != old_rank:
+            notify_styled("rank", new_rank)
+
+
+def write_tcb_state(end_epoch: float) -> None:
+    try:
+        TCB_STATE.parent.mkdir(parents=True, exist_ok=True)
+        TCB_STATE.write_text(f"{end_epoch:.0f}", encoding="utf-8")
+    except OSError:
+        pass
+
+
+def clear_tcb_state() -> None:
+    try:
+        TCB_STATE.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def notify(title: str, body: str, urgent: bool = False) -> None:
+    if shutil.which("notify-send"):
+        cmd = ["notify-send", "-a", "Yoriichi Terminal"]
+        if urgent:
+            cmd.extend(["-u", "critical"])
+        cmd.extend([title, body])
+        subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+
+
+def zoom_tmux_if_needed() -> None:
+    if os.environ.get("TMUX") and shutil.which("tmux"):
+        try:
+            flag = subprocess.check_output(
+                ["tmux", "display-message", "-p", "#{window_zoomed_flag}"],
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=0.3,
+            ).strip()
+            if flag != "1":
+                subprocess.run(["tmux", "resize-pane", "-Z"], stderr=subprocess.DEVNULL, check=False)
+        except Exception:
+            pass
+
+
+def run_live_timer(minutes: int) -> int:
+    total = minutes * 60
+    end_at = time.monotonic() + total
+    write_tcb_state(time.time() + total)
+    fd = sys.stdin.fileno() if sys.stdin.isatty() else None
+    old_attrs = termios.tcgetattr(fd) if fd is not None else None
+
+    sys.stdout.write("\033[?25l")
+    sys.stdout.flush()
+    try:
+        if fd is not None:
+            tty.setcbreak(fd)
+        while True:
+            rem = max(0, int(round(end_at - time.monotonic())))
+            done_ratio = (total - rem) / total if total else 1.0
+            bar_w = 24
+            filled = int(round(done_ratio * bar_w))
+            bar = f"{GOLD}{'█' * filled}{ASH}{'░' * (bar_w - filled)}{RST}"
+            mm, ss = divmod(rem, 60)
+            sys.stdout.write(
+                f"\r\033[2K  {GOLD}☀ Total Concentration{RST} [{bar}] {IVORY}{mm:02d}:{ss:02d}{RST} {ASH}(press q to stop){RST}"
+            )
+            sys.stdout.flush()
+            if rem <= 0:
+                break
+            if fd is not None:
+                rlist, _, _ = select.select([fd], [], [], 0.25)
+                if rlist:
+                    ch = os.read(fd, 1)
+                    if ch in (b"q", b"Q", b"\x03"):
+                        print(f"\n  {CRIMSON}✘ Focus interrupted.{RST}")
+                        return 130
+            else:
+                time.sleep(0.25)
+        print(f"\n  {BAMBOO}☀ Total Concentration Complete ({minutes} min).{RST}")
+        record_and_notify(minutes)
+        return 0
+    finally:
+        clear_tcb_state()
+        if fd is not None and old_attrs is not None:
+            termios.tcsetattr(fd, termios.TCSADRAIN, old_attrs)
+        sys.stdout.write("\033[?25h" + RST)
+        sys.stdout.flush()
+
+
+def main() -> int:
+    signal.signal(signal.SIGINT, lambda *_: sys.exit(130))
+    parser = argparse.ArgumentParser(description="Total Concentration Breathing focus timer")
+    parser.add_argument("minutes", nargs="?", type=int, default=25, help="Focus duration in minutes (1-480)")
+    parser.add_argument("--bg", action="store_true", help="Run silently in the background")
+    args = parser.parse_args()
+
+    if not (1 <= args.minutes <= 480):
+        print("Usage: tcb [minutes between 1 and 480] [--bg]", file=sys.stderr)
+        return 1
+
+    zoom_tmux_if_needed()
+
+    if args.bg:
+        write_tcb_state(time.time() + args.minutes * 60)
+        pid = os.fork()
+        if pid == 0:
+            os.setsid()
+            time.sleep(args.minutes * 60)
+            clear_tcb_state()
+            record_and_notify(args.minutes)
+            os._exit(0)
+        print(f"  {GOLD}☀ Total Concentration active in background for {args.minutes} min (pid {pid}).{RST}")
+        return 0
+
+    return run_live_timer(args.minutes)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

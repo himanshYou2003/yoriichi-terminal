@@ -1,0 +1,204 @@
+#!/usr/bin/env python3
+"""Living Fire Silhouette: real-time NumPy 2D Hinokami flames burning behind Yoriichi."""
+
+from __future__ import annotations
+
+import argparse
+import math
+import os
+import select
+import shutil
+import signal
+import sys
+import termios
+import time
+import tty
+from pathlib import Path
+
+import numpy as np
+from PIL import Image, ImageEnhance
+
+SUITE_DIR = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(SUITE_DIR / "lib"))
+from quadrant import RST, encode_rgb_quadrants  # noqa: E402
+
+PORTRAIT_JPG = SUITE_DIR / "assets" / "yoriichi.jpg"
+
+
+def build_fire_lut() -> np.ndarray:
+    """256x3 uint8 Hinokami fire color lookup table."""
+    lut = np.zeros((256, 3), dtype=np.uint8)
+    stops = [
+        (0, (0, 0, 0)),
+        (45, (55, 6, 8)),
+        (105, (185, 24, 20)),
+        (165, (238, 92, 14)),
+        (215, (248, 178, 28)),
+        (255, (255, 246, 210)),
+    ]
+    for idx in range(len(stops) - 1):
+        i0, c0 = stops[idx]
+        i1, c1 = stops[idx + 1]
+        span = max(1, i1 - i0)
+        for v in range(i0, i1 + 1):
+            t = (v - i0) / span
+            lut[v] = (
+                int(c0[0] + (c1[0] - c0[0]) * t),
+                int(c0[1] + (c1[1] - c0[1]) * t),
+                int(c0[2] + (c1[2] - c0[2]) * t),
+            )
+    return lut
+
+
+def load_yoriichi_layer(sub_w: int, sub_h: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Fit Yoriichi portrait in a visually 1:1 square frame onto (sub_h, sub_w, 3)."""
+    img = Image.open(PORTRAIT_JPG).convert("RGB")
+    arr = np.asarray(img)
+    fg = arr.max(axis=2) > 14
+    ys, xs = np.where(fg)
+    if len(xs) > 0 and len(ys) > 0:
+        x0, x1 = int(xs.min()), int(xs.max()) + 1
+        y0, y1 = int(ys.min()), int(ys.max()) + 1
+        # Keep the cropped frame square so Yoriichi's proportions stay exact
+        side = max(x1 - x0, y1 - y0)
+        cx, cy = (x0 + x1) // 2, (y0 + y1) // 2
+        sx0 = max(0, cx - side // 2)
+        sy0 = max(0, cy - side // 2)
+        sx1 = min(img.width, sx0 + side)
+        sy1 = min(img.height, sy0 + side)
+        img = img.crop((sx0, sy0, sx1, sy1))
+
+    # Each terminal sub-pixel is ~1:2 (width:height), so visual 1:1 needs target_w = 2 * target_h * aspect
+    aspect = img.width / max(1, img.height)
+    target_h = max(8, int(sub_h * 0.90))
+    target_w = max(8, int(round(target_h * aspect * 2.0)))
+    if target_w > sub_w - 4:
+        target_w = max(8, (sub_w - 4) & ~1)
+        target_h = max(8, int(round(target_w / (2.0 * aspect))))
+
+    resized = img.resize((target_w, target_h), Image.Resampling.LANCZOS)
+    resized = ImageEnhance.Contrast(resized).enhance(1.12)
+    resized = ImageEnhance.Color(resized).enhance(1.15)
+    p_arr = np.asarray(resized, dtype=np.uint8)
+
+    layer = np.zeros((sub_h, sub_w, 3), dtype=np.uint8)
+    ox = (sub_w - target_w) // 2
+    oy = sub_h - target_h
+    layer[oy : oy + target_h, ox : ox + target_w] = p_arr
+
+    mask = layer.max(axis=2) > 15
+    mark_mask = (layer[:, :, 0] > 115) & (layer[:, :, 1] < 48) & (layer[:, :, 2] < 55)
+    return layer, mask, mark_mask
+
+
+def restore(alt: bool = True) -> None:
+    try:
+        seq = "\033[?1006l\033[?1000l\033[?1049l\033[?25h" + RST if alt else "\033[?25h" + RST
+        sys.stdout.write(seq)
+        sys.stdout.flush()
+    except BrokenPipeError:
+        pass
+
+
+def main() -> int:
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+    signal.signal(signal.SIGINT, lambda *_: (restore(True), sys.exit(130)))
+
+    parser = argparse.ArgumentParser(description="Living Hinokami fire simulation behind Yoriichi")
+    parser.add_argument("--frames", type=int, default=0, help="Run fixed number of frames then exit")
+    args = parser.parse_args()
+
+    if not PORTRAIT_JPG.is_file():
+        print(f"Missing portrait image: {PORTRAIT_JPG}", file=sys.stderr)
+        return 1
+
+    tsize = shutil.get_terminal_size((100, 32))
+    cols = max(36, min(tsize.columns, 140))
+    if cols % 2:
+        cols -= 1
+    rows = max(14, min(tsize.lines - 1, 44))
+    sub_w = cols * 2
+    sub_h = rows * 2
+
+    lut = build_fire_lut()
+    yoriichi_rgb, fg_mask, mark_mask = load_yoriichi_layer(sub_w, sub_h)
+    inv_mask = ~fg_mask
+
+    heat = np.zeros((sub_h, sub_w), dtype=np.float32)
+    rng = np.random.default_rng(13)
+
+    is_tty = sys.stdin.isatty() and sys.stdout.isatty()
+    fd = sys.stdin.fileno() if is_tty else None
+    old_attrs = termios.tcgetattr(fd) if fd is not None else None
+
+    if is_tty:
+        sys.stdout.write("\033[?1049h\033[?25l\033[?1000h\033[?1006h")
+        sys.stdout.flush()
+
+    try:
+        if fd is not None:
+            tty.setcbreak(fd)
+        frame_idx = 0
+        while True:
+            t0 = time.monotonic()
+            t = frame_idx * 0.11
+
+            # Seed bottom 2 rows with turbulent Hinokami fire
+            wave = 0.65 + 0.35 * np.sin(np.linspace(0, 14, sub_w) + t * 2.2)
+            heat[-1, :] = np.clip(rng.uniform(165, 255, sub_w) * wave, 0, 255)
+            heat[-2, :] = np.clip(rng.uniform(135, 245, sub_w) * wave, 0, 255)
+
+            # Upward cellular advection + slight swirl + cooling
+            up1 = np.roll(heat, -1, axis=0)
+            up2 = np.roll(heat, -2, axis=0)
+            left = np.roll(up1, -1, axis=1)
+            right = np.roll(up1, 1, axis=1)
+            cool = rng.uniform(1.8, 6.2, size=(sub_h, sub_w)).astype(np.float32)
+            heat[:-2, :] = np.clip((up1[:-2, :] * 0.36 + up2[:-2, :] * 0.24 + left[:-2, :] * 0.20 + right[:-2, :] * 0.20) - cool[:-2, :], 0, 255)
+
+            fire_rgb = lut[heat.astype(np.uint8)]
+            canvas = fire_rgb.copy()
+            canvas[fg_mask] = yoriichi_rgb[fg_mask]
+
+            # Subtle Demon Slayer Mark crimson-gold breathing pulse
+            pulse = 1.0 + 0.18 * math.sin(t * 1.8)
+            if pulse > 1.0:
+                pulsed = np.clip(canvas[mark_mask].astype(np.float32) * pulse, 0, 255).astype(np.uint8)
+                canvas[mark_mask] = pulsed
+
+            # Faint glowing embers in front of dark outer hair edges
+            if frame_idx % 2 == 0 and np.any(inv_mask):
+                ember_mask = inv_mask & (heat > 185) & (rng.random((sub_h, sub_w)) > 0.985)
+                canvas[ember_mask] = (255, 232, 150)
+
+            lines = encode_rgb_quadrants(canvas, bg_threshold=12)
+            footer = "\033[38;2;245;158;11m  ☀ LIVING SUN BREATHING \033[38;2;120;113;108m// press any key or click to return\033[0m"
+            if is_tty:
+                sys.stdout.write("\033[H" + "\n".join(f"\033[2K{ln}" for ln in lines[: rows - 1]) + f"\n\033[2K{footer}")
+                sys.stdout.flush()
+            elif args.frames == 0:
+                print("\n".join(lines[:5]))
+                break
+
+            frame_idx += 1
+            if args.frames > 0 and frame_idx >= args.frames:
+                break
+
+            dt = time.monotonic() - t0
+            wait = max(0.005, 0.036 - dt)
+            if fd is not None:
+                if select.select([fd], [], [], wait)[0]:
+                    os.read(fd, 64)
+                    break
+            else:
+                time.sleep(wait)
+    finally:
+        if fd is not None and old_attrs is not None:
+            termios.tcsetattr(fd, termios.TCSADRAIN, old_attrs)
+        if is_tty:
+            restore(True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

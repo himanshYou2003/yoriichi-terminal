@@ -1,0 +1,354 @@
+#!/usr/bin/env python3
+"""Yoriichi Tsugikuni (Sun Breathing) true-color terminal dashboard."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import platform
+import re
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import time
+import unicodedata
+from pathlib import Path
+
+SUITE_DIR = Path(__file__).resolve().parent.parent
+ASSETS_DIR = SUITE_DIR / "assets"
+sys.path.insert(0, str(SUITE_DIR / "lib"))
+try:
+    from slayer_stats import load_stats, rank_for_xp  # type: ignore
+except Exception:
+    load_stats = None
+    rank_for_xp = None
+
+RST = "\033[0m"
+BOLD = "\033[1m"
+CRIMSON = "\033[38;2;220;38;38m"
+MARK_RED = "\033[38;2;239;68;68m"
+GOLD = "\033[38;2;245;158;11m"
+AMBER = "\033[38;2;251;191;36m"
+IVORY = "\033[38;2;245;239;230m"
+ASH = "\033[38;2;120;113;108m"
+CYAN = "\033[38;2;56;189;248m"
+BAMBOO = "\033[38;2;74;222;128m"
+
+FORMS = [
+    ("First Form", "Dance", "円舞"),
+    ("Second Form", "Clear Blue Sky", "碧羅の天"),
+    ("Third Form", "Raging Sun", "烈日紅鏡"),
+    ("Fourth Form", "Burning Bones, Summer Sun", "灼骨炎陽"),
+    ("Fifth Form", "Setting Sun Transformation", "斜陽転身"),
+    ("Sixth Form", "Solar Heat Haze", "日暈の龍・頭舞い"),
+    ("Seventh Form", "Beneficent Radiance", "陽華突"),
+    ("Eighth Form", "Sunflower Thrust", "飛輪陽炎"),
+    ("Ninth Form", "Dragon Sun Halo Head Dance", "日暈の龍 頭舞い"),
+    ("Tenth Form", "Fire Wheel", "火車"),
+    ("Eleventh Form", "Fake Rainbow", "幻日虹"),
+    ("Twelfth Form", "Flame Dance", "炎舞"),
+    ("Thirteenth Form", "Continuous Sun Breathing", "拾参ノ型"),
+]
+
+
+def make_bar(ratio: float, width: int = 12) -> str:
+    ratio = max(0.0, min(1.0, ratio))
+    filled = int(round(ratio * width))
+    color = BAMBOO if ratio < 0.55 else (GOLD if ratio < 0.80 else MARK_RED)
+    return f"{color}{'█' * filled}{ASH}{'░' * (width - filled)}{RST}"
+
+
+def get_os_name() -> str:
+    os_release = Path("/etc/os-release")
+    if os_release.is_file():
+        for line in os_release.read_text(encoding="utf-8", errors="ignore").splitlines():
+            if line.startswith("PRETTY_NAME="):
+                return line.split("=", 1)[1].strip().strip('"')
+    return platform.system()
+
+
+def get_uptime() -> str:
+    try:
+        secs = int(float(Path("/proc/uptime").read_text().split()[0]))
+        days, rem = divmod(secs, 86400)
+        hours, rem = divmod(rem, 3600)
+        mins = rem // 60
+        if days > 0:
+            return f"{days}d {hours}h {mins}m"
+        if hours > 0:
+            return f"{hours}h {mins}m"
+        return f"{mins}m"
+    except OSError:
+        return "unknown"
+
+
+def get_memory() -> tuple[str, float]:
+    info: dict[str, int] = {}
+    try:
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            parts = line.split()
+            if len(parts) >= 2:
+                info[parts[0].rstrip(":")] = int(parts[1])
+        total_kb = info.get("MemTotal", 0)
+        avail_kb = info.get("MemAvailable", info.get("MemFree", 0))
+        used_kb = max(0, total_kb - avail_kb)
+        if total_kb > 0:
+            return f"{used_kb / 1048576:.1f}/{total_kb / 1048576:.1f}G", used_kb / total_kb
+    except OSError:
+        pass
+    return "unknown", 0.0
+
+
+def get_cpu_info() -> tuple[str, float]:
+    cores = os.cpu_count() or 1
+    try:
+        load1 = os.getloadavg()[0]
+        return f"{cores}c ({load1:.2f})", min(1.0, load1 / cores)
+    except OSError:
+        return f"{cores}c", 0.0
+
+
+def get_disk_info() -> tuple[str, float]:
+    try:
+        st = shutil.disk_usage("/")
+        used_gb = st.used / (1024**3)
+        total_gb = st.total / (1024**3)
+        return f"{used_gb:.0f}/{total_gb:.0f}G", st.used / st.total
+    except OSError:
+        return "unknown", 0.0
+
+
+def get_battery() -> str | None:
+    ps_dir = Path("/sys/class/power_supply")
+    if not ps_dir.is_dir():
+        return None
+    for bat in sorted(ps_dir.glob("BAT*")):
+        cap_file = bat / "capacity"
+        stat_file = bat / "status"
+        if cap_file.is_file():
+            cap = cap_file.read_text(encoding="utf-8", errors="ignore").strip()
+            status = stat_file.read_text(encoding="utf-8", errors="ignore").strip() if stat_file.is_file() else ""
+            return f"{cap}% ({status})" if status else f"{cap}%"
+    return None
+
+
+def get_local_ip() -> str:
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.settimeout(0.1)
+            s.connect(("10.255.255.255", 1))
+            return s.getsockname()[0]
+    except OSError:
+        return "127.0.0.1"
+
+
+def get_git_summary() -> str | None:
+    try:
+        branch = subprocess.check_output(
+            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=0.4,
+        ).strip()
+        porcelain = subprocess.check_output(
+            ["git", "status", "--porcelain"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=0.5,
+        ).splitlines()
+        dirty = len(porcelain)
+        state = f"{BAMBOO}clean{RST}" if dirty == 0 else f"{MARK_RED}{dirty} changed{RST}"
+        return f"{GOLD}{branch}{RST} ({state})"
+    except Exception:
+        return None
+
+
+def get_tmux_sessions() -> str:
+    if not shutil.which("tmux"):
+        return "not installed"
+    try:
+        out = subprocess.check_output(["tmux", "list-sessions"], stderr=subprocess.DEVNULL, text=True, timeout=0.3)
+        count = len(out.strip().splitlines())
+        return f"{count} active"
+    except Exception:
+        return "0 active"
+
+
+ANSI_RE = re.compile(r"\033\[[0-9;]*m")
+
+
+def char_width(ch: str) -> int:
+    return 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+
+
+def truncate_ansi(text: str, max_cols: int) -> str:
+    """Truncate ANSI-colored text cleanly to max_cols display columns."""
+    if max_cols <= 0:
+        return ""
+    out: list[str] = []
+    width = 0
+    pos = 0
+    for m in ANSI_RE.finditer(text):
+        seg = text[pos:m.start()]
+        for ch in seg:
+            cw = char_width(ch)
+            if width + cw > max_cols:
+                out.append(RST)
+                return "".join(out)
+            out.append(ch)
+            width += cw
+        out.append(m.group(0))
+        pos = m.end()
+    for ch in text[pos:]:
+        cw = char_width(ch)
+        if width + cw > max_cols:
+            out.append(RST)
+            return "".join(out)
+        out.append(ch)
+        width += cw
+    return "".join(out)
+
+
+def build_info_lines() -> list[str]:
+    user = os.environ.get("USER", "slayer")
+    host = socket.gethostname()
+    shell = Path(os.environ.get("SHELL", "zsh")).name
+    term = os.environ.get("TERM_PROGRAM") or os.environ.get("TERM", "tty")
+    if os.environ.get("KITTY_WINDOW_ID"):
+        term = "kitty"
+
+    mem_str, mem_ratio = get_memory()
+    cpu_str, cpu_ratio = get_cpu_info()
+    disk_str, disk_ratio = get_disk_info()
+    bat = get_battery()
+    git_sum = get_git_summary()
+
+    form_idx = int(time.strftime("%j")) % len(FORMS)
+    form_num, form_en, _ = FORMS[form_idx]
+
+    swatch = "".join(
+        f"\033[48;2;{r};{g};{b}m  {RST}"
+        for r, g, b in [
+            (13, 10, 11),
+            (185, 28, 28),
+            (220, 38, 38),
+            (234, 88, 12),
+            (245, 158, 11),
+            (251, 191, 36),
+            (245, 239, 230),
+            (56, 189, 248),
+        ]
+    )
+
+    lines = [
+        f"{GOLD}{BOLD}☀ YORIICHI TSUGIKUNI{RST} {ASH}//{RST} {CRIMSON}{BOLD}日ノ呼吸{RST}",
+        f"{ASH}────────────────────────────────{RST}",
+        f"{AMBER}{form_num}:{RST} {IVORY}{form_en}{RST}",
+        f"{GOLD}Slayer {ASH}│{RST} {CRIMSON}{BOLD}{user}{RST}{ASH}@{RST}{IVORY}{host}{RST}",
+        f"{GOLD}OS     {ASH}│{RST} {IVORY}{get_os_name()}{RST}",
+        f"{GOLD}Kernel {ASH}│{RST} {IVORY}{platform.release()}{RST}",
+        f"{GOLD}Shell  {ASH}│{RST} {IVORY}{shell}{RST} {ASH}({CYAN}{term}{ASH}){RST}",
+        f"{GOLD}Uptime {ASH}│{RST} {IVORY}{get_uptime()}{RST}",
+        f"{GOLD}CPU    {ASH}│{RST} {make_bar(cpu_ratio, 8)} {IVORY}{cpu_str}{RST}",
+        f"{GOLD}Mem    {ASH}│{RST} {make_bar(mem_ratio, 8)} {IVORY}{mem_str}{RST}",
+        f"{GOLD}Disk   {ASH}│{RST} {make_bar(disk_ratio, 8)} {IVORY}{disk_str}{RST}",
+    ]
+    if bat:
+        lines.append(f"{GOLD}Batt   {ASH}│{RST} {IVORY}{bat}{RST}")
+    lines.append(f"{GOLD}Net    {ASH}│{RST} {CYAN}{get_local_ip()}{RST} {ASH}tmux:{RST}{IVORY}{get_tmux_sessions()}{RST}")
+    if git_sum:
+        lines.append(f"{GOLD}Git    {ASH}│{RST} {git_sum}")
+    if load_stats is not None and rank_for_xp is not None:
+        st = load_stats()
+        rname, _ = rank_for_xp(st["xp"])
+        lines.append(f"{GOLD}Rank   {ASH}│{RST} {AMBER}{rname}{RST} {ASH}({st['xp']} XP){RST}")
+    lines.extend([
+        f"{GOLD}Colors {ASH}│{RST} {swatch}",
+        f"{ASH}y • y --cut • yoriichi-fire • tw{RST}",
+    ])
+    return lines
+
+
+def render_hd_kitty() -> int:
+    jpg = ASSETS_DIR / "yoriichi.jpg"
+    if not jpg.is_file() or not shutil.which("kitten"):
+        return 1
+    subprocess.run(["kitten", "icat", "--align", "left", str(jpg)], check=False)
+    for line in build_info_lines():
+        print(f"  {line}")
+    return 0
+
+
+def select_layout(cols: int, large: bool, ultra: bool) -> tuple[str, Path | None, int]:
+    """Choose side-by-side whenever >=58 cols so portrait and info sit side-by-side."""
+    if ultra and cols >= 88:
+        p = ASSETS_DIR / "yoriichi-portrait-ultra.ansi"
+        if p.is_file():
+            return ("side" if cols >= 122 else "stacked"), p, 84
+
+    if large and cols >= 64:
+        p = ASSETS_DIR / "yoriichi-portrait-large.ansi"
+        if p.is_file():
+            return ("side" if cols >= 96 else "stacked"), p, 60
+
+    if cols >= 58:
+        return "side", ASSETS_DIR / "yoriichi-portrait.ansi", 30
+    if cols >= 34:
+        return "stacked", ASSETS_DIR / "yoriichi-portrait.ansi", 30
+    return "info", None, 0
+
+
+def main() -> int:
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+    parser = argparse.ArgumentParser(description="Yoriichi Tsugikuni terminal dashboard")
+    parser.add_argument("--hd", action="store_true", help="Render full-resolution Kitty icat portrait")
+    parser.add_argument("--large", action="store_true", help="Render 60x30 (120x60 sub-pixel) quadrant portrait")
+    parser.add_argument("--ultra", action="store_true", help="Render 84x42 (168x84 sub-pixel) quadrant portrait")
+    parser.add_argument("--compact", action="store_true", help="Use default 30-wide portrait")
+    args = parser.parse_args()
+
+    if args.hd and (os.environ.get("KITTY_WINDOW_ID") or "kitty" in os.environ.get("TERM", "")):
+        if render_hd_kitty() == 0:
+            return 0
+
+    cols = shutil.get_terminal_size((100, 30)).columns
+    info = build_info_lines()
+    layout, portrait_file, art_width = select_layout(cols, large=args.large and not args.compact, ultra=args.ultra and not args.compact)
+
+    if portrait_file is None or not portrait_file.is_file():
+        print()
+        for line in info:
+            print(f"  {truncate_ansi(line, cols - 2)}")
+        print()
+        return 0
+
+    art_lines = portrait_file.read_text(encoding="utf-8").splitlines()
+
+    if layout == "stacked":
+        print()
+        for art_line in art_lines:
+            print(f"  {art_line}")
+        print()
+        for line in info:
+            print(f"  {truncate_ansi(line, cols - 2)}")
+        print()
+        return 0
+
+    max_right = max(16, cols - art_width - 4)
+    total_rows = max(len(art_lines), len(info))
+    info_offset = max(0, (total_rows - len(info)) // 2)
+
+    print()
+    for i in range(total_rows):
+        art_part = art_lines[i] if i < len(art_lines) else (" " * art_width)
+        info_idx = i - info_offset
+        info_part = truncate_ansi(info[info_idx], max_right) if 0 <= info_idx < len(info) else ""
+        print(f" {art_part}  {info_part}")
+    print()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

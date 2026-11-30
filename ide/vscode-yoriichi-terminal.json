@@ -1,0 +1,31 @@
+{
+  "terminal.integrated.fontFamily": "JetBrainsMono Nerd Font",
+  "terminal.integrated.fontSize": 12,
+  "terminal.integrated.lineHeight": 1.15,
+  "terminal.integrated.cursorStyle": "line",
+  "terminal.integrated.cursorBlinking": true,
+  "terminal.integrated.minimumContrastRatio": 1,
+  "workbench.colorCustomizations": {
+    "terminal.background": "#0D0A0B",
+    "terminal.foreground": "#F5EFE6",
+    "terminalCursor.foreground": "#F59E0B",
+    "terminalCursor.background": "#0D0A0B",
+    "terminal.selectionBackground": "#7F1D1D",
+    "terminal.ansiBlack": "#1C1618",
+    "terminal.ansiBrightBlack": "#57534E",
+    "terminal.ansiRed": "#DC2626",
+    "terminal.ansiBrightRed": "#EF4444",
+    "terminal.ansiGreen": "#22C55E",
+    "terminal.ansiBrightGreen": "#4ADE80",
+    "terminal.ansiYellow": "#F59E0B",
+    "terminal.ansiBrightYellow": "#FBBF24",
+    "terminal.ansiBlue": "#38BDF8",
+    "terminal.ansiBrightBlue": "#7DD3FC",
+    "terminal.ansiMagenta": "#E11D48",
+    "terminal.ansiBrightMagenta": "#FB7185",
+    "terminal.ansiCyan": "#2DD4BF",
+    "terminal.ansiBrightCyan": "#5EEAD4",
+    "terminal.ansiWhite": "#E7E5E4",
+    "terminal.ansiBrightWhite": "#FAF7F2"
+  }
+}

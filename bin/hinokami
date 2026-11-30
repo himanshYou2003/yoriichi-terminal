@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""Interactive Sun Breathing (Hinokami Kagura) 13 Forms showcase & slash animation."""
+
+from __future__ import annotations
+
+import argparse
+import random
+import signal
+import sys
+import time
+
+RST = "\033[0m"
+BOLD = "\033[1m"
+CRIMSON = "\033[38;2;220;38;38m"
+MARK_RED = "\033[38;2;239;68;68m"
+GOLD = "\033[38;2;245;158;11m"
+AMBER = "\033[38;2;251;191;36m"
+EMBER = "\033[38;2;234;88;12m"
+IVORY = "\033[38;2;245;239;230m"
+ASH = "\033[38;2;120;113;108m"
+
+FORMS = [
+    (1, "First Form: Dance", "円舞", "A single high-velocity vertical solar slash."),
+    (2, "Second Form: Clear Blue Sky", "碧羅の天", "A 360-degree spinning arc slicing everything around."),
+    (3, "Third Form: Raging Sun", "烈日紅鏡", "Two sweeping horizontal crimson-gold arcs."),
+    (4, "Fourth Form: Burning Bones, Summer Sun", "灼骨炎陽", "A wide defensive spiral blade vortex."),
+    (5, "Fifth Form: Setting Sun Transformation", "斜陽転身", "An inverted mid-air horizontal strike."),
+    (6, "Sixth Form: Solar Heat Haze", "日暈の龍・頭舞い", "A shimmering strike veiled in heat distortion."),
+    (7, "Seventh Form: Beneficent Radiance", "陽華突", "A piercing upward solar spiral thrust."),
+    (8, "Eighth Form: Sunflower Thrust", "飛輪陽炎", "A blazing single-point thrust."),
+    (9, "Ninth Form: Dragon Sun Halo Head Dance", "日暈の龍 頭舞い", "A flaming dragon arc sweeping multiple targets."),
+    (10, "Tenth Form: Fire Wheel", "火車", "A leaping somersault trailing a ring of fire."),
+    (11, "Eleventh Form: Fake Rainbow", "幻日虹", "High-speed evasion leaving blazing afterimages."),
+    (12, "Twelfth Form: Flame Dance", "炎舞", "A two-hit vertical-then-horizontal solar combo."),
+    (13, "Thirteenth Form: Continuous Sun Breathing", "拾参ノ型", "All twelve forms chained endlessly until dawn."),
+]
+
+
+def restore_cursor() -> None:
+    sys.stdout.write("\033[?25h" + RST)
+    sys.stdout.flush()
+
+
+def play_slash() -> None:
+    frames = [
+        f"  {ASH}·{RST}",
+        f"  {CRIMSON}╱{EMBER}━{GOLD}✦{RST}",
+        f"  {CRIMSON}━━━{EMBER}━━━{GOLD}━━━{AMBER}▶☀{RST}",
+        f"  {MARK_RED}━━━━━━━━━{EMBER}━━━━━━{GOLD}━━━━━━{AMBER}━━━✦🔥{RST}",
+        f"  {ASH}───{CRIMSON}──────{GOLD}──────────{AMBER}──────☀{RST}",
+    ]
+    sys.stdout.write("\033[?25l\n")
+    try:
+        for frame in frames:
+            sys.stdout.write(f"\r\033[2K{frame}")
+            sys.stdout.flush()
+            time.sleep(0.065)
+        sys.stdout.write("\r\033[2K")
+        sys.stdout.flush()
+    finally:
+        restore_cursor()
+
+
+def main() -> int:
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+    signal.signal(signal.SIGINT, lambda *_: (restore_cursor(), sys.exit(130)))
+    parser = argparse.ArgumentParser(description="Sun Breathing (Hinokami Kagura) interactive showcase")
+    parser.add_argument("form", nargs="?", type=int, help="Form number (1-13)")
+    parser.add_argument("--all", "--list", action="store_true", dest="show_all", help="List all 13 forms")
+    parser.add_argument("--fast", action="store_true", help="Skip animation")
+    args = parser.parse_args()
+
+    if args.form is not None and not (1 <= args.form <= 13):
+        print("Form number must be between 1 and 13.", file=sys.stderr)
+        return 1
+
+    if args.show_all:
+        print(f"\n  {GOLD}{BOLD}☀ HINOKAMI KAGURA // THE THIRTEEN FORMS{RST}")
+        print(f"  {ASH}{'─' * 56}{RST}")
+        for num, name, jp, desc in FORMS:
+            print(f"  {CRIMSON}{num:02d}{RST} │ {GOLD}{BOLD}{name:<42}{RST} {AMBER}{jp}{RST}")
+            print(f"     │ {ASH}{desc}{RST}")
+        print()
+        return 0
+
+    chosen = FORMS[args.form - 1] if args.form else random.choice(FORMS)
+    if not args.fast and sys.stdout.isatty():
+        play_slash()
+
+    num, name, jp, desc = chosen
+    print(f"  {CRIMSON}╔══════════════════════════════════════════════════════════╗{RST}")
+    print(f"  {CRIMSON}║{RST} {GOLD}{BOLD}☀ {name}{RST} {ASH}({jp}){RST}")
+    print(f"  {CRIMSON}║{RST} {IVORY}{desc}{RST}")
+    print(f"  {CRIMSON}║{RST} {ASH}\"Those who master all techniques arrive at the same place.\"{RST}")
+    print(f"  {CRIMSON}╚══════════════════════════════════════════════════════════╝{RST}\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

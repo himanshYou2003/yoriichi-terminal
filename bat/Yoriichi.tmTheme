@@ -1,0 +1,109 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>name</key>
+  <string>Yoriichi</string>
+  <key>settings</key>
+  <array>
+    <dict>
+      <key>settings</key>
+      <dict>
+        <key>background</key>
+        <string>#0D0A0B</string>
+        <key>caret</key>
+        <string>#F59E0B</string>
+        <key>foreground</key>
+        <string>#F5EFE6</string>
+        <key>lineHighlight</key>
+        <string>#1C1618</string>
+        <key>selection</key>
+        <string>#7F1D1D</string>
+      </dict>
+    </dict>
+    <dict>
+      <key>name</key>
+      <string>Comment</string>
+      <key>scope</key>
+      <string>comment</string>
+      <key>settings</key>
+      <dict>
+        <key>foreground</key>
+        <string>#78716C</string>
+        <key>fontStyle</key>
+        <string>italic</string>
+      </dict>
+    </dict>
+    <dict>
+      <key>name</key>
+      <string>String</string>
+      <key>scope</key>
+      <string>string</string>
+      <key>settings</key>
+      <dict>
+        <key>foreground</key>
+        <string>#2DD4BF</string>
+      </dict>
+    </dict>
+    <dict>
+      <key>name</key>
+      <string>Number and Constant</string>
+      <key>scope</key>
+      <string>constant.numeric, constant.language</string>
+      <key>settings</key>
+      <dict>
+        <key>foreground</key>
+        <string>#FBBF24</string>
+      </dict>
+    </dict>
+    <dict>
+      <key>name</key>
+      <string>Keyword</string>
+      <key>scope</key>
+      <string>keyword, storage</string>
+      <key>settings</key>
+      <dict>
+        <key>foreground</key>
+        <string>#DC2626</string>
+        <key>fontStyle</key>
+        <string>bold</string>
+      </dict>
+    </dict>
+    <dict>
+      <key>name</key>
+      <string>Function and Class</string>
+      <key>scope</key>
+      <string>entity.name.function, entity.name.type, entity.name.class</string>
+      <key>settings</key>
+      <dict>
+        <key>foreground</key>
+        <string>#F59E0B</string>
+      </dict>
+    </dict>
+    <dict>
+      <key>name</key>
+      <string>Variable and Parameter</string>
+      <key>scope</key>
+      <string>variable, support.type</string>
+      <key>settings</key>
+      <dict>
+        <key>foreground</key>
+        <string>#38BDF8</string>
+      </dict>
+    </dict>
+    <dict>
+      <key>name</key>
+      <string>Invalid</string>
+      <key>scope</key>
+      <string>invalid</string>
+      <key>settings</key>
+      <dict>
+        <key>foreground</key>
+        <string>#FAF7F2</string>
+        <key>background</key>
+        <string>#DC2626</string>
+      </dict>
+    </dict>
+  </array>
+</dict>
+</plist>

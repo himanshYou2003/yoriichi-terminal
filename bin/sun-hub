@@ -1,0 +1,196 @@
+#!/usr/bin/env python3
+"""Transparent World interactive command hub (keyboard + mouse click + scroll)."""
+
+from __future__ import annotations
+
+import os
+import re
+import select
+import shutil
+import signal
+import subprocess
+import sys
+import termios
+import tty
+import unicodedata
+from pathlib import Path
+
+SUITE_BIN = Path(__file__).resolve().parent
+
+RST = "\033[0m"
+BOLD = "\033[1m"
+CRIMSON = "\033[38;2;220;38;38m"
+GOLD = "\033[38;2;245;158;11m"
+AMBER = "\033[38;2;251;191;36m"
+IVORY = "\033[38;2;245;239;230m"
+ASH = "\033[38;2;120;113;108m"
+
+BOX_INNER = 66
+ITEMS_START_ROW = 5  # 1-indexed screen row where item [1] renders
+
+ACTIONS = [
+    ("1", "Full-Screen Sun Strike", "y", ["y"]),
+    ("2", "Reality Slash (Cleave Screen)", "y --cut", ["y", "--cut"]),
+    ("3", "Living Fire Silhouette", "yoriichi-fire", ["yoriichi-fire"]),
+    ("4", "3D Spinning Katana & Helix", "nichirin-3d", ["nichirin-3d"]),
+    ("5", "Transparent World X-Ray HUD", "tw", ["tw"]),
+    ("6", "Yoriichi Portrait Dashboard", "sunfetch", ["sunfetch"]),
+    ("7", "Hinokami 13 Forms Reference", "hinokami --all --fast", ["hinokami", "--all", "--fast"]),
+    ("8", "Total Concentration Timer (25m)", "tcb 25", ["tcb", "25"]),
+    ("9", "3-Pane Transparent World tmux", "sun-workspace", ["sun-workspace"]),
+    ("0", "Palette & Tool Diagnostics", "sun-palette", ["sun-palette"]),
+]
+
+SGR_MOUSE_RE = re.compile(r"^\[<(\d+);(\d+);(\d+)([Mm])$")
+
+
+def disp_width(text: str) -> int:
+    return sum(2 if unicodedata.east_asian_width(c) in ("W", "F") else 1 for c in text)
+
+
+def parse_escape_seq(seq: str) -> tuple[str, int | None]:
+    """Parse ANSI CSI/SS3/SGR-mouse sequence after ESC."""
+    if seq in ("[A", "OA"):
+        return ("UP", None)
+    if seq in ("[B", "OB"):
+        return ("DOWN", None)
+    m = SGR_MOUSE_RE.match(seq)
+    if m:
+        btn = int(m.group(1))
+        row = int(m.group(3))
+        kind = m.group(4)
+        # Left click press (btn == 0, kind == 'M')
+        if btn == 0 and kind == "M":
+            return ("CLICK", row)
+        # Scroll wheel up/down
+        if btn == 64:
+            return ("UP", None)
+        if btn == 65:
+            return ("DOWN", None)
+        return ("NOOP", None)
+    return ("ESC" if not seq else "NOOP", None)
+
+
+def read_event(fd: int) -> tuple[str, int | None]:
+    b = os.read(fd, 1)
+    if b == b"\x1b":
+        buf = bytearray()
+        while select.select([fd], [], [], 0.03)[0]:
+            ch = os.read(fd, 1)
+            if not ch:
+                break
+            buf.extend(ch)
+            # CSI / SGR mouse terminates on ASCII letter or ~
+            if len(buf) >= 2 and (64 <= buf[-1] <= 126) and buf[0:1] in (b"[", b"O"):
+                break
+            if len(buf) >= 32:
+                break
+        return parse_escape_seq(buf.decode("ascii", "ignore"))
+    if b in (b"\r", b"\n"):
+        return ("ENTER", None)
+    if b in (b"q", b"Q", b"\x03"):
+        return ("QUIT", None)
+    if b == b"k":
+        return ("UP", None)
+    if b == b"j":
+        return ("DOWN", None)
+    return (b.decode("utf-8", "ignore"), None)
+
+
+def resolve_cmd(parts: list[str]) -> list[str]:
+    exe = shutil.which(parts[0]) or str(SUITE_BIN / parts[0])
+    return [exe, *parts[1:]]
+
+
+def render_menu_lines(idx: int) -> list[str]:
+    title_plain = "  ☀ TRANSPARENT WORLD // YORIICHI COMMAND HUB"
+    title_pad = " " * max(0, BOX_INNER - disp_width(title_plain))
+    border = "═" * BOX_INNER
+
+    lines = [
+        "",
+        f"  {CRIMSON}{BOLD}╔{border}╗{RST}",
+        f"  {CRIMSON}║{RST}{GOLD}{BOLD}{title_plain}{title_pad}{RST}{CRIMSON}║{RST}",
+        f"  {CRIMSON}╠{border}╣{RST}",
+    ]
+    for i, (key, title, cmd_str, _) in enumerate(ACTIONS):
+        prefix = "❯ " if i == idx else "  "
+        content_plain = f" {prefix}[{key}] {title:<35} {cmd_str}"
+        pad = " " * max(0, BOX_INNER - disp_width(content_plain))
+        if i == idx:
+            row = (
+                f"  {CRIMSON}║{RST}\033[48;2;127;29;29m{GOLD}{BOLD}"
+                f" {prefix}[{key}] {title:<35} {AMBER}{cmd_str}{pad}{RST}{CRIMSON}║{RST}"
+            )
+        else:
+            row = (
+                f"  {CRIMSON}║{RST}"
+                f" {prefix}{ASH}[{key}]{RST} {IVORY}{title:<35}{RST} {ASH}{cmd_str}{pad}{RST}{CRIMSON}║{RST}"
+            )
+        lines.append(row)
+
+    lines.extend([
+        f"  {CRIMSON}╚{border}╝{RST}",
+        f"  {ASH}Click any item • ↑/↓ or j/k • 1-9/0 or Enter • q/Esc close{RST}",
+    ])
+    return lines
+
+
+def run_menu() -> list[str] | None:
+    idx = 0
+    fd = sys.stdin.fileno()
+    old = termios.tcgetattr(fd)
+    # Enter alternate screen, hide cursor, enable SGR mouse clicks + scroll wheel
+    sys.stdout.write("\033[?1049h\033[?25l\033[?1000h\033[?1006h")
+    sys.stdout.flush()
+    try:
+        tty.setcbreak(fd)
+        while True:
+            lines = render_menu_lines(idx)
+            sys.stdout.write("\033[H\033[J" + "\n".join(lines) + "\n")
+            sys.stdout.flush()
+
+            ev, row = read_event(fd)
+            if ev == "UP":
+                idx = (idx - 1) % len(ACTIONS)
+            elif ev == "DOWN":
+                idx = (idx + 1) % len(ACTIONS)
+            elif ev == "ENTER":
+                return ACTIONS[idx][3]
+            elif ev == "CLICK" and row is not None:
+                clicked = row - ITEMS_START_ROW
+                if 0 <= clicked < len(ACTIONS):
+                    return ACTIONS[clicked][3]
+            elif ev in ("QUIT", "ESC"):
+                return None
+            else:
+                for key, _, _, cmd in ACTIONS:
+                    if ev == key:
+                        return cmd
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old)
+        sys.stdout.write("\033[?1006l\033[?1000l\033[?1049l\033[?25h" + RST)
+        sys.stdout.flush()
+
+
+def main() -> int:
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+    signal.signal(signal.SIGINT, lambda *_: sys.exit(130))
+
+    if "--list" in sys.argv:
+        for key, title, cmd_str, _ in ACTIONS:
+            print(f"[{key}] {title} ({cmd_str})")
+        return 0
+
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        print("sun-hub requires an interactive terminal (use --list in scripts).", file=sys.stderr)
+        return 1
+
+    chosen = run_menu()
+    if chosen:
+        subprocess.run(resolve_cmd(chosen), check=False)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

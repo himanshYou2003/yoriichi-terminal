@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Install optional Kali packages for the full Yoriichi Tsugikuni terminal experience.
+echo "☀ Installing Kitty, Starship, Fastfetch, fzf, zoxide, eza, bat, and btop..."
+sudo apt-get update
+sudo apt-get install -y \
+  kitty starship fastfetch fzf zoxide eza bat btop \
+  zsh-autosuggestions zsh-syntax-highlighting
+
+if command -v bat >/dev/null 2>&1; then
+  bat cache --build >/dev/null 2>&1 || true
+elif command -v batcat >/dev/null 2>&1; then
+  batcat cache --build >/dev/null 2>&1 || true
+fi
+
+echo "☀ All Sun Breathing packages installed. Launch 'kitty' or restart zsh."

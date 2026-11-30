@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""Stylish Yoriichi Tsugikuni desktop notifications for every terminal situation."""
+
+from __future__ import annotations
+
+import argparse
+import html
+import shutil
+import signal
+import subprocess
+import sys
+from pathlib import Path
+
+SUITE_DIR = Path(__file__).resolve().parent.parent
+ICONS_DIR = SUITE_DIR / "assets" / "icons"
+
+
+def build_payload(
+    kind: str,
+    cmd: str = "",
+    elapsed: int = 0,
+    exit_code: int = 0,
+    detail: str = "",
+) -> tuple[str, str, str, str]:
+    """Return (urgency, icon_path, summary, body) with Pango-safe escaping."""
+    safe_cmd = html.escape(cmd.strip())
+    if len(safe_cmd) > 84:
+        safe_cmd = safe_cmd[:81] + "..."
+    safe_detail = html.escape(detail.strip())
+
+    if kind == "success":
+        icon = str(ICONS_DIR / "sun.png")
+        summary = f"☀ 日ノ呼吸 • Form Complete ({elapsed}s)"
+        body = f"<b>Command:</b> <tt>{safe_cmd}</tt>\n<i>Steady breath — finished cleanly.</i>"
+        return ("normal", icon, summary, body)
+
+    if kind == "error":
+        icon = str(ICONS_DIR / "mark.png")
+        summary = f"⚔ 鬼の気配 • Demon Aura ({elapsed}s)"
+        body = (
+            f"<b>Command:</b> <tt>{safe_cmd}</tt>\n"
+            f"<b>Status:</b> <span foreground=\"#EF4444\">exit {exit_code}</span>"
+        )
+        return ("critical", icon, summary, body)
+
+    if kind == "cancel":
+        icon = str(ICONS_DIR / "sheathe.png")
+        summary = f"🗡 納刀 • Blade Sheathed ({elapsed}s)"
+        body = f"<b>Stopped:</b> <tt>{safe_cmd}</tt>\n<i>Interrupted cleanly (exit {exit_code}).</i>"
+        return ("normal", icon, summary, body)
+
+    if kind == "focus":
+        icon = str(ICONS_DIR / "focus.png")
+        summary = "🔥 全集中 • Total Concentration Complete"
+        body = f"<b>{safe_detail or 'Focus session'}</b> mastered.\n<i>Slayer discipline sharpened.</i>"
+        return ("normal", icon, summary, body)
+
+    if kind == "rank":
+        icon = str(ICONS_DIR / "focus.png")
+        summary = "☀ 昇格 • Slayer Rank Awakened!"
+        body = f"Ascended to <span foreground=\"#FBBF24\"><b>{safe_detail or 'Higher Rank'}</b></span>."
+        return ("normal", icon, summary, body)
+
+    if kind == "sever":
+        icon = str(ICONS_DIR / "mark.png")
+        summary = "⚔ 斬撃 • Target Severed"
+        body = f"Terminated <b><tt>{safe_detail or 'process'}</tt></b> via SIGTERM."
+        return ("normal", icon, summary, body)
+
+    icon = str(ICONS_DIR / "sun.png")
+    summary = "☀ Yoriichi Tsugikuni"
+    body = safe_detail or safe_cmd or "Sun Breathing ready."
+    return ("normal", icon, summary, body)
+
+
+def main() -> int:
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+    parser = argparse.ArgumentParser(description="Send Yoriichi-styled GNOME/Wayland notifications")
+    parser.add_argument(
+        "--kind",
+        choices=["success", "error", "cancel", "focus", "rank", "sever", "info"],
+        default="info",
+    )
+    parser.add_argument("--cmd", default="", help="Command string")
+    parser.add_argument("--elapsed", type=int, default=0, help="Elapsed seconds")
+    parser.add_argument("--exit-code", type=int, default=0, help="Exit status code")
+    parser.add_argument("--detail", default="", help="Additional context")
+    parser.add_argument("--dry-run", action="store_true", help="Print formatted notification without sending")
+    args = parser.parse_args()
+
+    urgency, icon, summary, body = build_payload(
+        kind=args.kind,
+        cmd=args.cmd,
+        elapsed=args.elapsed,
+        exit_code=args.exit_code,
+        detail=args.detail,
+    )
+
+    if args.dry_run:
+        print(f"URGENCY={urgency}\nICON={icon}\nSUMMARY={summary}\nBODY={body}")
+        return 0
+
+    if not shutil.which("notify-send"):
+        return 0
+
+    cmd = ["notify-send", "-a", "Yoriichi Tsugikuni", "-u", urgency]
+    if Path(icon).is_file():
+        cmd.extend(["-i", icon])
+    cmd.extend([summary, body])
+    subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,187 @@
+#!/usr/bin/env python3
+"""Real-time 3D spinning Nichirin Katana wrapped in a helical Hinokami flame vortex."""
+
+from __future__ import annotations
+
+import argparse
+import math
+import os
+import select
+import shutil
+import signal
+import sys
+import termios
+import time
+import tty
+from pathlib import Path
+
+import numpy as np
+
+SUITE_DIR = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(SUITE_DIR / "lib"))
+from quadrant import RST, encode_rgb_quadrants  # noqa: E402
+
+
+def build_katana_geometry() -> tuple[np.ndarray, np.ndarray]:
+    """Return 3D points (N, 3) and base RGB colors (N, 3) for a curved Nichirin katana."""
+    pts: list[list[float]] = []
+    cols: list[list[int]] = []
+
+    # Curved blade (slight sori arc from z = -0.35 to +1.05)
+    for i in range(95):
+        u = i / 94.0
+        z = -0.35 + u * 1.40
+        sori = 0.09 * (u * u)
+        # Spine (obsidian steel) + cutting edge (crimson Nichirin)
+        for off, rgb in [(-0.022, [40, 34, 36]), (0.0, [215, 28, 34]), (0.022, [255, 225, 175])]:
+            taper = 1.0 - max(0.0, (u - 0.82) / 0.18) * 0.85
+            pts.append([0.0, sori + off * taper, z])
+            cols.append(rgb)
+
+    # Gold Tsuba guard at z = -0.36
+    for a in range(28):
+        ang = (a / 28.0) * math.tau
+        pts.append([math.cos(ang) * 0.13, math.sin(ang) * 0.13, -0.36])
+        cols.append([245, 168, 22])
+
+    # Tsuka handle (z = -0.78 to -0.37)
+    for i in range(24):
+        u = i / 23.0
+        z = -0.78 + u * 0.41
+        wrap_col = [185, 24, 30] if (i % 3 != 0) else [28, 22, 24]
+        pts.append([0.0, 0.0, z])
+        cols.append(wrap_col)
+
+    return np.asarray(pts, dtype=np.float32), np.asarray(cols, dtype=np.uint8)
+
+
+def build_flame_helix(t: float) -> tuple[np.ndarray, np.ndarray]:
+    """Two intertwined 3D Sun Breathing flame helices spinning around the blade."""
+    pts: list[list[float]] = []
+    cols: list[list[int]] = []
+    for strand in (0.0, math.pi):
+        for i in range(88):
+            u = i / 87.0
+            z = -0.45 + u * 1.55
+            rad = 0.16 + 0.14 * math.sin(u * math.pi) + 0.03 * math.sin(u * 12.0 - t * 6.0)
+            ang = strand + u * 10.5 - t * 5.2
+            pts.append([math.cos(ang) * rad, math.sin(ang) * rad, z])
+            if u > 0.68:
+                cols.append([255, 240, 175])
+            elif u > 0.35:
+                cols.append([245, 148, 18])
+            else:
+                cols.append([220, 38, 38])
+    return np.asarray(pts, dtype=np.float32), np.asarray(cols, dtype=np.uint8)
+
+
+def project_points(pts: np.ndarray, cols: np.ndarray, sub_w: int, sub_h: int, rx: float, ry: float, rz: float) -> np.ndarray:
+    cx, sx = math.cos(rx), math.sin(rx)
+    cy, sy = math.cos(ry), math.sin(ry)
+    cz, sz = math.cos(rz), math.sin(rz)
+
+    rot_x = np.array([[1, 0, 0], [0, cx, -sx], [0, sx, cx]], dtype=np.float32)
+    rot_y = np.array([[cy, 0, sy], [0, 1, 0], [-sy, 0, cy]], dtype=np.float32)
+    rot_z = np.array([[cz, -sz, 0], [sz, cz, 0], [0, 0, 1]], dtype=np.float32)
+    rot = rot_z @ rot_y @ rot_x
+
+    transformed = pts @ rot.T
+    depth = 2.6 + transformed[:, 2]
+    scale = min(sub_w * 0.42, sub_h * 0.82)
+    px = (sub_w * 0.5 + (transformed[:, 0] / depth) * scale * 1.85).astype(np.int32)
+    py = (sub_h * 0.5 - (transformed[:, 1] / depth) * scale * 1.05).astype(np.int32)
+
+    # Sort back-to-front so front edges cleanly occlude rear points
+    order = np.argsort(-transformed[:, 2])
+    canvas = np.zeros((sub_h, sub_w, 3), dtype=np.uint8)
+
+    valid = (px[order] >= 1) & (px[order] < sub_w - 1) & (py[order] >= 1) & (py[order] < sub_h - 1)
+    idx = order[valid]
+    vx, vy = px[idx], py[idx]
+    vcol = cols[idx]
+
+    # Soft 1-pixel bloom halo around blade and flame points
+    halo = (vcol.astype(np.float32) * 0.42).astype(np.uint8)
+    for dx, dy in [(-1, 0), (1, 0), (0, -1), (0, 1)]:
+        canvas[vy + dy, vx + dx] = np.maximum(canvas[vy + dy, vx + dx], halo)
+    canvas[vy, vx] = vcol
+    return canvas
+
+
+def restore(alt: bool = True) -> None:
+    try:
+        seq = "\033[?1006l\033[?1000l\033[?1049l\033[?25h" + RST if alt else "\033[?25h" + RST
+        sys.stdout.write(seq)
+        sys.stdout.flush()
+    except BrokenPipeError:
+        pass
+
+
+def main() -> int:
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+    signal.signal(signal.SIGINT, lambda *_: (restore(True), sys.exit(130)))
+
+    parser = argparse.ArgumentParser(description="3D spinning Nichirin blade & Hinokami flame vortex")
+    parser.add_argument("--frames", type=int, default=0, help="Run fixed number of frames then exit")
+    args = parser.parse_args()
+
+    tsize = shutil.get_terminal_size((100, 32))
+    cols = max(36, min(tsize.columns, 130))
+    if cols % 2:
+        cols -= 1
+    rows = max(14, min(tsize.lines - 1, 40))
+    sub_w, sub_h = cols * 2, rows * 2
+
+    blade_pts, blade_cols = build_katana_geometry()
+    is_tty = sys.stdin.isatty() and sys.stdout.isatty()
+    fd = sys.stdin.fileno() if is_tty else None
+    old_attrs = termios.tcgetattr(fd) if fd is not None else None
+
+    if is_tty:
+        sys.stdout.write("\033[?1049h\033[?25l\033[?1000h\033[?1006h")
+        sys.stdout.flush()
+
+    try:
+        if fd is not None:
+            tty.setcbreak(fd)
+        fidx = 0
+        while True:
+            t0 = time.monotonic()
+            t = fidx * 0.08
+            flame_pts, flame_cols = build_flame_helix(t)
+            all_pts = np.vstack([blade_pts, flame_pts])
+            all_cols = np.vstack([blade_cols, flame_cols])
+
+            canvas = project_points(all_pts, all_cols, sub_w, sub_h, rx=0.42 + math.sin(t * 0.7) * 0.25, ry=t * 1.15, rz=0.32)
+            lines = encode_rgb_quadrants(canvas, bg_threshold=10)
+            footer = "\033[38;2;245;158;11m  ⚔ NICHIRIN 3D // HINOKAMI HELIX \033[38;2;120;113;108m• press any key or click to return\033[0m"
+
+            if is_tty:
+                sys.stdout.write("\033[H" + "\n".join(f"\033[2K{ln}" for ln in lines[: rows - 1]) + f"\n\033[2K{footer}")
+                sys.stdout.flush()
+            elif args.frames == 0:
+                print("\n".join(lines[:5]))
+                break
+
+            fidx += 1
+            if args.frames > 0 and fidx >= args.frames:
+                break
+
+            dt = time.monotonic() - t0
+            wait = max(0.005, 0.032 - dt)
+            if fd is not None:
+                if select.select([fd], [], [], wait)[0]:
+                    os.read(fd, 64)
+                    break
+            else:
+                time.sleep(wait)
+    finally:
+        if fd is not None and old_attrs is not None:
+            termios.tcsetattr(fd, termios.TCSADRAIN, old_attrs)
+        if is_tty:
+            restore(True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

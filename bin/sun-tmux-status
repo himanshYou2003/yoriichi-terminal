@@ -1,0 +1,59 @@
+#!/usr/bin/env python3
+"""Ultra-fast (<5ms) tmux status telemetry pill: CPU load, RAM %, and active TCB timer."""
+
+from __future__ import annotations
+
+import os
+import signal
+import time
+from pathlib import Path
+
+TCB_STATE = Path.home() / ".cache" / "yoriichi" / "tcb_end"
+
+
+def read_mem_pct() -> str:
+    total = avail = 0
+    try:
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            if line.startswith("MemTotal:"):
+                total = int(line.split()[1])
+            elif line.startswith("MemAvailable:"):
+                avail = int(line.split()[1])
+                break
+        if total > 0:
+            pct = int(round((total - avail) * 100 / total))
+            return f"{pct}%"
+    except OSError:
+        pass
+    return "--%"
+
+
+def read_tcb_badge() -> str:
+    try:
+        if TCB_STATE.is_file():
+            end_ts = float(TCB_STATE.read_text(encoding="utf-8").strip())
+            rem = int(round(end_ts - time.time()))
+            if rem > 0:
+                mm, ss = divmod(rem, 60)
+                return f"#[fg=#FBBF24,bold]🔥 {mm:02d}:{ss:02d} #[fg=#DC2626]│ "
+            TCB_STATE.unlink(missing_ok=True)
+    except Exception:
+        pass
+    return ""
+
+
+def main() -> None:
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+    try:
+        load1 = os.getloadavg()[0]
+        cpu_txt = f"{load1:.2f}"
+    except OSError:
+        cpu_txt = "--"
+
+    tcb = read_tcb_badge()
+    mem = read_mem_pct()
+    print(f"{tcb}#[fg=#EA580C]⚡ {cpu_txt} #[fg=#DC2626]│ #[fg=#F59E0B]❖ {mem}", end="")
+
+
+if __name__ == "__main__":
+    main()

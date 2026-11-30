@@ -1,0 +1,613 @@
+#!/usr/bin/env python3
+"""Full-screen 2x2 sub-pixel Sun Breathing katana strike (7 choreographies across 13 forms)."""
+
+from __future__ import annotations
+
+import argparse
+import math
+import os
+import random
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+SUITE_DIR = Path(__file__).resolve().parent.parent
+SUNFETCH = SUITE_DIR / "bin" / "sunfetch"
+SUN_NOTIFY = SUITE_DIR / "bin" / "sun-notify"
+STRIKE_WAV = SUITE_DIR / "assets" / "nichirin-strike.wav"
+sys.path.insert(0, str(SUITE_DIR / "lib"))
+try:
+    from slayer_stats import load_stats, rank_for_xp, record_event  # type: ignore
+except Exception:
+    load_stats = None
+    rank_for_xp = None
+    record_event = None
+
+RST = "\033[0m"
+BOLD = "\033[1m"
+CRIMSON = "\033[38;2;220;38;38m"
+EMBER = "\033[38;2;234;88;12m"
+GOLD = "\033[38;2;245;158;11m"
+WHITE_HOT = "\033[38;2;255;250;235m"
+ASH = "\033[38;2;120;113;108m"
+
+QUADRANT_CHARS = (
+    " ", "▘", "▝", "▀",
+    "▖", "▌", "▞", "▛",
+    "▗", "▚", "▐", "▜",
+    "▄", "▙", "▟", "█",
+)
+
+FORMS = [
+    (1, "First Form: Dance", "円舞", "slash"),
+    (2, "Second Form: Clear Blue Sky", "碧羅の天", "thirteenth"),
+    (3, "Third Form: Raging Sun", "烈日紅鏡", "twin"),
+    (4, "Fourth Form: Burning Bones, Summer Sun", "灼骨炎陽", "thirteenth"),
+    (5, "Fifth Form: Setting Sun Transformation", "斜陽転身", "slash"),
+    (6, "Sixth Form: Solar Heat Haze", "日暈の龍・頭舞い", "dragon"),
+    (7, "Seventh Form: Beneficent Radiance", "陽華突", "thrust"),
+    (8, "Eighth Form: Sunflower Thrust", "飛輪陽炎", "thrust"),
+    (9, "Ninth Form: Dragon Sun Halo Head Dance", "日暈の龍 頭舞い", "dragon"),
+    (10, "Tenth Form: Fire Wheel", "火車", "wheel"),
+    (11, "Eleventh Form: Fake Rainbow", "幻日虹", "rainbow"),
+    (12, "Twelfth Form: Flame Dance", "炎舞", "twin"),
+    (13, "Thirteenth Form: Continuous Sun Breathing", "拾参ノ型", "thirteenth"),
+]
+
+
+def restore_tty(alt_screen: bool = False) -> None:
+    try:
+        seq = "\033[?1049l\033[?25h" + RST if alt_screen else "\033[?25h" + RST
+        sys.stdout.write(seq)
+        sys.stdout.flush()
+    except BrokenPipeError:
+        pass
+
+
+def play_sound_async() -> None:
+    if not STRIKE_WAV.is_file():
+        return
+    player = shutil.which("pw-play") or shutil.which("paplay")
+    if not player:
+        return
+    try:
+        subprocess.Popen([player, str(STRIKE_WAV)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        pass
+
+
+def heat_to_rgb(h: float) -> tuple[int, int, int]:
+    """Map normalized thermal energy [0..1+] to Yoriichi Sun Breathing flame ramp."""
+    if h >= 0.92:
+        t = min(1.0, (h - 0.92) / 0.25)
+        return (255, int(235 + 20 * t), int(185 + 65 * t))
+    if h >= 0.68:
+        t = (h - 0.68) / 0.24
+        return (255, int(175 + 60 * t), int(35 + 150 * t))
+    if h >= 0.42:
+        t = (h - 0.42) / 0.26
+        return (int(235 + 20 * t), int(78 + 97 * t), int(10 + 25 * t))
+    if h >= 0.16:
+        t = (h - 0.16) / 0.26
+        return (int(155 + 80 * t), int(18 + 60 * t), int(14 - 4 * t))
+    t = max(0.0, h / 0.16)
+    return (int(155 * t), int(18 * t), int(14 * t))
+
+
+def stamp_glow(
+    buf: list[list[float]],
+    active_rows: list[bool],
+    w: int,
+    h: int,
+    cx: float,
+    cy: float,
+    radius: float,
+    energy: float,
+) -> None:
+    if energy <= 0.02 or radius <= 0.2:
+        return
+    r_ceil = int(math.ceil(radius))
+    x0 = max(0, int(math.floor(cx)) - r_ceil)
+    x1 = min(w - 1, int(math.ceil(cx)) + r_ceil)
+    y0 = max(0, int(math.floor(cy)) - r_ceil)
+    y1 = min(h - 1, int(math.ceil(cy)) + r_ceil)
+    r2 = radius * radius
+    for py in range(y0, y1 + 1):
+        dy = py - cy
+        dy2 = dy * dy
+        row = buf[py]
+        touched = False
+        for px in range(x0, x1 + 1):
+            dx = px - cx
+            d2 = dx * dx + dy2
+            if d2 < r2:
+                falloff = 1.0 - d2 / r2
+                val = energy * falloff * falloff
+                if val > row[px]:
+                    row[px] = min(1.25, row[px] + val * 0.72)
+                    touched = True
+        if touched:
+            active_rows[py >> 1] = True
+
+
+def draw_blade_arc(
+    buf: list[list[float]],
+    active_rows: list[bool],
+    w: int,
+    h: int,
+    p0: tuple[float, float],
+    p1: tuple[float, float],
+    p2: tuple[float, float],
+    head: float,
+    trail_len: float,
+    phase_t: float,
+    fade: float,
+    flame_dir: float = -1.0,
+) -> None:
+    if head <= 0.0 or fade <= 0.02:
+        return
+    tail = max(0.0, head - trail_len)
+    steps = max(80, int(math.hypot(w, h) * 0.65))
+    rad_scale = max(1.0, min(2.0, w / 140.0))
+    for i in range(steps):
+        u = tail + (head - tail) * (i / (steps - 1))
+        if u > 1.0:
+            continue
+        inv = 1.0 - u
+        bx = inv * inv * p0[0] + 2 * inv * u * p1[0] + u * u * p2[0]
+        by = inv * inv * p0[1] + 2 * inv * u * p1[1] + u * u * p2[1]
+        tx = 2 * inv * (p1[0] - p0[0]) + 2 * u * (p2[0] - p1[0])
+        ty = 2 * inv * (p1[1] - p0[1]) + 2 * u * (p2[1] - p1[1])
+        tlen = math.hypot(tx, ty) or 1.0
+        nx, ny = -ty / tlen, tx / tlen
+
+        dist_from_tip = (head - u) / max(0.05, trail_len)
+        tip_boost = 1.0 - dist_from_tip * 0.78
+        blade_energy = (0.35 + 0.85 * tip_boost) * fade
+        blade_rad = (1.15 + 1.55 * math.sin(dist_from_tip * math.pi)) * rad_scale * (0.7 + 0.3 * fade)
+        stamp_glow(buf, active_rows, w, h, bx, by, blade_rad, blade_energy)
+
+        wave = math.sin(u * 22.0 - phase_t * 18.0) * 1.5 + math.cos(u * 13.0 + phase_t * 11.0) * 1.0
+        offset = flame_dir * (1.3 * rad_scale + abs(wave) * 1.2 * rad_scale)
+        stamp_glow(buf, active_rows, w, h, bx + nx * offset, by + ny * offset, blade_rad * 1.32, blade_energy * 0.62)
+
+
+def draw_solar_halo(buf: list[list[float]], active_rows: list[bool], w: int, h: int, progress: float, fade: float) -> None:
+    cx, cy = w * 0.5, h * 0.5
+    rx, ry = w * 0.33, h * 0.40
+    rad_scale = max(1.0, min(2.0, w / 140.0))
+    span = min(1.0, progress * 1.35) * math.tau
+    start_ang = -math.pi * 0.35 + progress * 1.2
+    for i in range(84):
+        frac = i / 83.0
+        ang = start_ang + span * frac
+        ripple = 1.0 + 0.12 * math.sin(ang * 5.0 - progress * 14.0)
+        px = cx + math.cos(ang) * rx * ripple
+        py = cy + math.sin(ang) * ry * ripple
+        stamp_glow(buf, active_rows, w, h, px, py, (1.5 + 0.7 * frac) * rad_scale, (0.28 + 0.82 * frac) * fade)
+
+
+def draw_fire_wheel(buf: list[list[float]], active_rows: list[bool], w: int, h: int, t: float) -> None:
+    """Tenth Form: spinning solar flame wheel rolling left-to-right."""
+    cx = w * (0.14 + 0.72 * min(1.0, t * 1.12))
+    cy = h * (0.52 - 0.14 * math.sin(t * math.pi))
+    rx, ry = min(w * 0.22, h * 0.52), h * 0.34
+    fade = 1.0 if t < 0.72 else max(0.0, (1.0 - t) / 0.28)
+    rad_scale = max(1.0, min(1.9, w / 140.0))
+    spin = t * 10.0
+    for i in range(72):
+        ang = spin + (i / 72.0) * math.tau
+        flare = 1.0 + 0.16 * math.sin(ang * 6.0 - spin * 2.0)
+        px = cx + math.cos(ang) * rx * flare
+        py = cy + math.sin(ang) * ry * flare
+        stamp_glow(buf, active_rows, w, h, px, py, 1.7 * rad_scale, 0.95 * fade)
+    # Trailing ember tail
+    for k in range(18):
+        u = k / 17.0
+        tx = cx - u * w * 0.28
+        ty = cy + math.sin(u * 9.0 + spin) * 2.5
+        stamp_glow(buf, active_rows, w, h, tx, ty, 1.4 * rad_scale, (1.0 - u) * 0.75 * fade)
+
+
+def draw_sunflower_thrust(buf: list[list[float]], active_rows: list[bool], w: int, h: int, t: float) -> None:
+    """Seventh/Eighth Form: blazing radial sunburst spear piercing outward from center."""
+    cx, cy = w * 0.5, h * 0.5
+    fade = 1.0 if t < 0.68 else max(0.0, (1.0 - t) / 0.32)
+    rad_scale = max(1.0, min(2.0, w / 140.0))
+    reach = min(1.0, t * 1.35)
+    # Central solar core
+    stamp_glow(buf, active_rows, w, h, cx, cy, (3.8 + 3.0 * reach) * rad_scale, 1.25 * fade)
+    # 12 radial sunburst blades
+    for ray in range(12):
+        ang = (ray / 12.0) * math.tau + t * 0.35
+        dx, dy = math.cos(ang), math.sin(ang)
+        max_len = min(w * 0.48, h * 0.48) if ray % 2 else max(w * 0.45, h * 0.45)
+        for step in range(24):
+            u = (step / 23.0) * reach
+            px = cx + dx * max_len * u * (w / max(1, h) * 0.55)
+            py = cy + dy * (h * 0.46) * u
+            stamp_glow(buf, active_rows, w, h, px, py, (1.1 + 1.0 * (1.0 - u)) * rad_scale, (0.4 + 0.8 * u) * fade)
+
+
+def draw_dragon_halo(buf: list[list[float]], active_rows: list[bool], w: int, h: int, t: float) -> None:
+    """Sixth/Ninth Form: serpentine sinusoidal solar dragon sweeping across the screen."""
+    fade = 1.0 if t < 0.72 else max(0.0, (1.0 - t) / 0.28)
+    rad_scale = max(1.0, min(2.0, w / 140.0))
+    head = min(1.12, t * 1.32)
+    tail = max(0.0, head - 0.68)
+    for i in range(96):
+        u = tail + (head - tail) * (i / 95.0)
+        if u > 1.0:
+            continue
+        x = w * (0.94 - 0.88 * u)
+        y = h * (0.50 + 0.30 * math.sin(u * math.tau * 1.7 - t * 4.5))
+        frac = (u - tail) / max(0.05, head - tail)
+        r = (1.3 + 1.9 * frac) * rad_scale
+        stamp_glow(buf, active_rows, w, h, x, y, r, (0.35 + 0.88 * frac) * fade)
+        # Dragon whisker / flame aura
+        stamp_glow(buf, active_rows, w, h, x + 2.0, y - 2.2 * math.cos(u * 12.0), r * 0.9, 0.55 * fade)
+
+
+def draw_fake_rainbow(buf: list[list[float]], active_rows: list[bool], w: int, h: int, t: float) -> None:
+    """Eleventh Form: rapid staggered afterimage slashes flashing across screen."""
+    for idx, (start_t, x_shift, y_flip) in enumerate([(0.00, 0.0, 1.0), (0.14, -0.14, -1.0), (0.28, 0.10, 1.0), (0.42, -0.06, -1.0)]):
+        if t < start_t:
+            continue
+        lp = (t - start_t) / (1.0 - start_t)
+        fade = 1.0 if lp < 0.55 else max(0.0, (1.0 - lp) / 0.45)
+        y0 = 0.12 if y_flip > 0 else 0.88
+        y2 = 0.88 if y_flip > 0 else 0.12
+        draw_blade_arc(
+            buf, active_rows, w, h,
+            p0=(w * (0.85 + x_shift), h * y0),
+            p1=(w * (0.50 + x_shift * 0.5), h * 0.50),
+            p2=(w * (0.15 + x_shift), h * y2),
+            head=min(1.15, lp * 1.8),
+            trail_len=0.75,
+            phase_t=t + idx * 0.4,
+            fade=fade * (0.65 + 0.12 * idx),
+            flame_dir=-y_flip,
+        )
+
+
+def encode_quadrant_frame(buf: list[list[float]], active_rows: list[bool], w: int, h: int) -> list[str]:
+    lines: list[str] = []
+    cell_rows = h >> 1
+    for cy in range(cell_rows):
+        if not active_rows[cy]:
+            lines.append("")
+            continue
+        y = cy << 1
+        row0 = buf[y]
+        row1 = buf[y + 1]
+        parts: list[str] = []
+        last_fg: tuple[int, int, int] | None = None
+        last_bg: tuple[int, int, int] | None = None
+
+        for x in range(0, w, 2):
+            e00 = row0[x]
+            e10 = row0[x + 1]
+            e01 = row1[x]
+            e11 = row1[x + 1]
+            mx = max(e00, e10, e01, e11)
+            if mx <= 0.045:
+                if last_fg is not None or last_bg is not None:
+                    parts.append(RST)
+                    last_fg = None
+                    last_bg = None
+                parts.append(" ")
+                continue
+
+            mn = min(e00, e10, e01, e11)
+            if mx - mn < 0.08:
+                fg = heat_to_rgb((e00 + e10 + e01 + e11) * 0.25)
+                if fg != last_fg:
+                    parts.append(f"\033[38;2;{fg[0]};{fg[1]};{fg[2]}m")
+                    last_fg = fg
+                if last_bg is not None:
+                    parts.append("\033[49m")
+                    last_bg = None
+                parts.append("█")
+                continue
+
+            thresh = (mx + mn) * 0.5
+            mask = 0
+            fg_sum = 0.0
+            fg_cnt = 0
+            bg_sum = 0.0
+            bg_cnt = 0
+            for idx, val in enumerate((e00, e10, e01, e11)):
+                if val >= thresh:
+                    mask |= 1 << idx
+                    fg_sum += val
+                    fg_cnt += 1
+                else:
+                    bg_sum += val
+                    bg_cnt += 1
+
+            fg = heat_to_rgb(fg_sum / fg_cnt)
+            bg_avg = bg_sum / bg_cnt if bg_cnt else 0.0
+            bg = heat_to_rgb(bg_avg) if bg_avg > 0.055 else None
+
+            if fg != last_fg:
+                parts.append(f"\033[38;2;{fg[0]};{fg[1]};{fg[2]}m")
+                last_fg = fg
+            if bg is None:
+                if last_bg is not None:
+                    parts.append("\033[49m")
+                    last_bg = None
+            elif bg != last_bg:
+                parts.append(f"\033[48;2;{bg[0]};{bg[1]};{bg[2]}m")
+                last_bg = bg
+
+            parts.append(QUADRANT_CHARS[mask])
+
+        if last_fg is not None or last_bg is not None:
+            parts.append(RST)
+        lines.append("".join(parts).rstrip())
+    return lines
+
+
+def overlay_crest(lines: list[str], cols: int, rows: int, progress: float, form_jp: str) -> list[str]:
+    if not (0.48 <= progress <= 0.80):
+        return lines
+    cy = rows // 2
+    label = f" ☀ 日ノ呼吸 • {form_jp} ☀ "
+    vis_len = len(label) + 4
+    if vis_len >= cols:
+        return lines
+    pad = " " * max(0, (cols - vis_len) // 2)
+    lines[cy] = f"{pad}{WHITE_HOT}{BOLD}{label}{RST}"
+    return lines
+
+
+def animate_fullscreen_strike(term_cols: int, term_rows: int, style: str, form_jp: str, with_sound: bool) -> None:
+    cols = max(36, term_cols)
+    if cols % 2 == 1:
+        cols -= 1
+    rows = max(12, term_rows - 1)
+    sub_w = cols * 2
+    sub_h = rows * 2
+
+    rng = random.Random(int(time.time() * 1000) & 0xFFFF)
+    spark_count = max(36, min(68, (cols * rows) // 45))
+    sparks = [
+        {
+            "x": rng.uniform(sub_w * 0.10, sub_w * 0.90),
+            "y": rng.uniform(sub_h * 0.10, sub_h * 0.90),
+            "vx": rng.uniform(-2.0, 2.0),
+            "vy": rng.uniform(-1.4, 0.4),
+            "t0": rng.uniform(0.16, 0.58),
+            "life": rng.uniform(0.32, 0.55),
+            "e": rng.uniform(0.65, 1.05),
+        }
+        for _ in range(spark_count)
+    ]
+
+    if with_sound:
+        play_sound_async()
+
+    total_frames = 20
+    sys.stdout.write("\033[?1049h\033[?25l\033[H")
+    sys.stdout.flush()
+    try:
+        for fidx in range(total_frames):
+            t = fidx / (total_frames - 1)
+            buf = [[0.0] * sub_w for _ in range(sub_h)]
+            active_rows = [False] * rows
+
+            if style == "wheel":
+                draw_fire_wheel(buf, active_rows, sub_w, sub_h, t)
+            elif style == "thrust":
+                draw_sunflower_thrust(buf, active_rows, sub_w, sub_h, t)
+            elif style == "dragon":
+                draw_dragon_halo(buf, active_rows, sub_w, sub_h, t)
+            elif style == "rainbow":
+                draw_fake_rainbow(buf, active_rows, sub_w, sub_h, t)
+            else:
+                if t < 0.28:
+                    ip = t / 0.28
+                    stamp_glow(buf, active_rows, sub_w, sub_h, sub_w * 0.88, sub_h * 0.14, 2.6 + 3.8 * math.sin(ip * math.pi), 1.15 * (1.0 - ip * 0.4))
+                if t >= 0.06:
+                    p_main = (t - 0.06) / 0.82
+                    fade_main = 1.0 if p_main < 0.65 else max(0.0, 1.0 - (p_main - 0.65) / 0.35)
+                    draw_blade_arc(
+                        buf, active_rows, sub_w, sub_h,
+                        p0=(sub_w * 0.93, sub_h * 0.08),
+                        p1=(sub_w * 0.50, sub_h * 0.78),
+                        p2=(sub_w * 0.05, sub_h * 0.88),
+                        head=min(1.18, p_main * 1.48),
+                        trail_len=0.72,
+                        phase_t=t,
+                        fade=fade_main,
+                        flame_dir=-1.0,
+                    )
+                if t >= 0.20 and style in ("twin", "thirteenth"):
+                    p_sec = (t - 0.20) / 0.74
+                    fade_sec = 1.0 if p_sec < 0.60 else max(0.0, 1.0 - (p_sec - 0.60) / 0.40)
+                    if style == "thirteenth":
+                        draw_solar_halo(buf, active_rows, sub_w, sub_h, p_sec, fade_sec * 0.95)
+                    draw_blade_arc(
+                        buf, active_rows, sub_w, sub_h,
+                        p0=(sub_w * 0.90, sub_h * 0.88),
+                        p1=(sub_w * 0.46, sub_h * 0.22),
+                        p2=(sub_w * 0.07, sub_h * 0.12),
+                        head=min(1.15, p_sec * 1.45),
+                        trail_len=0.68,
+                        phase_t=t * 1.1,
+                        fade=fade_sec,
+                        flame_dir=1.0,
+                    )
+
+            # Severance cut line across full width on peak impact
+            if 0.58 <= t <= 0.94:
+                sp = (t - 0.58) / 0.36
+                cut_fade = math.sin(sp * math.pi)
+                cut_y = sub_h * 0.50
+                cut_limit = min(1.0, sp * 2.2)
+                for px in range(int(sub_w * 0.03), int(sub_w * (0.03 + 0.94 * cut_limit)), 2):
+                    stamp_glow(buf, active_rows, sub_w, sub_h, float(px), cut_y, 1.35, 1.18 * cut_fade)
+
+            for s in sparks:
+                age = t - s["t0"]
+                if 0.0 <= age <= s["life"]:
+                    lf = 1.0 - (age / s["life"])
+                    dt = age * 16.0
+                    sx = s["x"] + s["vx"] * dt
+                    sy = s["y"] + s["vy"] * dt + 0.08 * dt * dt
+                    stamp_glow(buf, active_rows, sub_w, sub_h, sx, sy, 1.25, s["e"] * lf)
+                    stamp_glow(buf, active_rows, sub_w, sub_h, sx - s["vx"], sy - s["vy"], 0.95, s["e"] * lf * 0.55)
+
+            frame_lines = encode_quadrant_frame(buf, active_rows, sub_w, sub_h)
+            frame_lines = overlay_crest(frame_lines, cols, rows, t, form_jp)
+
+            sys.stdout.write("\033[H" + "\n".join(f"\033[2K{line}" for line in frame_lines))
+            sys.stdout.flush()
+            time.sleep(0.030)
+    finally:
+        restore_tty(alt_screen=True)
+
+
+def capture_cut_lines(cols: int, rows: int) -> list[str]:
+    """Capture live tmux pane text or synthesize fallback lines for Reality Slash."""
+    lines: list[str] = []
+    if os.environ.get("TMUX") and shutil.which("tmux"):
+        try:
+            out = subprocess.check_output(["tmux", "capture-pane", "-p"], stderr=subprocess.DEVNULL, text=True, timeout=0.5)
+            lines = out.splitlines()
+        except Exception:
+            lines = []
+    if not lines:
+        sample = [
+            "  ☀ 日ノ呼吸 // YORIICHI TSUGIKUNI",
+            "  Those who master all techniques arrive at the same place.",
+            f"  Host: {os.uname().nodename}  Kernel: {os.uname().release}",
+            "  First Form: Dance  |  Second Form: Clear Blue Sky",
+            "  Third Form: Raging Sun  |  Ninth Form: Dragon Sun Halo",
+            "  Thirteenth Form: Continuous Sun Breathing (拾参ノ型)",
+        ]
+        lines = (sample * ((rows // len(sample)) + 1))[:rows]
+    padded = [(ln[:cols]).ljust(cols) for ln in lines[-rows:]]
+    while len(padded) < rows:
+        padded.insert(0, " " * cols)
+    return padded
+
+
+def animate_reality_cut(term_cols: int, term_rows: int, form_jp: str, with_sound: bool) -> None:
+    """Slice live screen text diagonally in two with glowing Nichirin embers."""
+    cols = max(40, term_cols)
+    rows = max(12, term_rows - 1)
+    screen = capture_cut_lines(cols, rows)
+
+    if with_sound:
+        play_sound_async()
+
+    sys.stdout.write("\033[?1049h\033[?25l\033[H")
+    sys.stdout.flush()
+    try:
+        # Phase 1: Rapid diagonal cut sweep across the screen text
+        for step in range(10):
+            prog = (step + 1) / 10.0
+            out_rows: list[str] = []
+            for r in range(rows):
+                cut_col = int(round((1.0 - r / max(1, rows - 1)) * (cols - 1)))
+                row_limit = r / max(1, rows - 1)
+                line = screen[r]
+                if row_limit <= prog and 0 <= cut_col < cols:
+                    left = line[:cut_col]
+                    right = line[cut_col + 1 :]
+                    out_rows.append(f"{ASH}{left}{WHITE_HOT}{BOLD}╱{GOLD}✦{RST}{ASH}{right}{RST}")
+                else:
+                    out_rows.append(f"{ASH}{line}{RST}")
+            sys.stdout.write("\033[H" + "\n".join(f"\033[2K{ln}" for ln in out_rows))
+            sys.stdout.flush()
+            time.sleep(0.025)
+
+        # Phase 2: Cleaved halves separate diagonally while cut edge burns
+        for shift in range(1, 6):
+            out_rows = []
+            fade_col = GOLD if shift <= 2 else (EMBER if shift <= 4 else CRIMSON)
+            for r in range(rows):
+                cut_col = int(round((1.0 - r / max(1, rows - 1)) * (cols - 1)))
+                src_r = r - (1 if shift >= 3 else 0)
+                top_line = screen[src_r] if 0 <= src_r < rows else (" " * cols)
+                bot_line = screen[r]
+                left_half = top_line[: max(0, cut_col - shift)]
+                right_half = bot_line[min(cols, cut_col + 1) :]
+                gap = " " * (shift + 1)
+                spark = "✦" if shift % 2 else "✧"
+                seam = f"{fade_col}{BOLD}╱{spark}{RST}"
+                combined = f"{ASH}{left_half}{seam}{gap}{ASH}{right_half}{RST}"
+                out_rows.append(combined)
+            cy = rows // 2
+            crest = f" ☀ 日ノ呼吸 • {form_jp} ☀ "
+            pad = " " * max(0, (cols - len(crest)) // 2)
+            out_rows[cy] = f"{pad}{WHITE_HOT}{BOLD}{crest}{RST}"
+            sys.stdout.write("\033[H" + "\n".join(f"\033[2K{ln}" for ln in out_rows))
+            sys.stdout.flush()
+            time.sleep(0.055)
+    finally:
+        restore_tty(alt_screen=True)
+
+
+def main() -> int:
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+    signal.signal(signal.SIGINT, lambda *_: (restore_tty(alt_screen=True), sys.exit(130)))
+
+    parser = argparse.ArgumentParser(description="Full-screen Yoriichi Sun Breathing strike")
+    parser.add_argument("form", nargs="?", type=int, help="Optional Sun Breathing form (1-13)")
+    parser.add_argument("--startup", action="store_true", help="Startup mode: also display sunfetch once")
+    parser.add_argument("--fetch", action="store_true", help="Also display sunfetch after strike")
+    parser.add_argument("--no-fetch", action="store_true", help="Run strike effect without sunfetch")
+    parser.add_argument("--fast", action="store_true", help="Skip frame animation")
+    parser.add_argument("--sound", action="store_true", help="Play synthesized katana strike sound")
+    parser.add_argument("--cut", action="store_true", help="Reality Slash: slice current terminal text diagonally")
+    parser.add_argument("--large", action="store_true", help="Pass --large to sunfetch")
+    parser.add_argument("--ultra", action="store_true", help="Pass --ultra to sunfetch")
+    args = parser.parse_args()
+
+    if args.form is not None and not (1 <= args.form <= 13):
+        print("Form number must be between 1 and 13.", file=sys.stderr)
+        return 1
+
+    num, name, jp, style = FORMS[args.form - 1] if args.form else random.choice(FORMS)
+    tsize = shutil.get_terminal_size((80, 24))
+    cols, rows = tsize.columns, tsize.lines
+    use_sound = args.sound or os.environ.get("YORIICHI_SOUND") == "1"
+
+    if not args.fast and sys.stdout.isatty():
+        if args.cut:
+            animate_reality_cut(cols, rows, form_jp=jp, with_sound=use_sound)
+        else:
+            animate_fullscreen_strike(cols, rows, style=style, form_jp=jp, with_sound=use_sound)
+
+    if record_event is not None:
+        old_rank = rank_for_xp(load_stats()["xp"])[0] if (load_stats and rank_for_xp) else None
+        st = record_event(xp=15, strikes=1)
+        if old_rank and rank_for_xp:
+            new_rank = rank_for_xp(st["xp"])[0]
+            if new_rank != old_rank and SUN_NOTIFY.is_file():
+                subprocess.Popen([str(SUN_NOTIFY), "--kind", "rank", "--detail", new_rank], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    slash_w = max(12, min(cols - 6, 58))
+    trail = f"{CRIMSON}{'━' * (slash_w // 4)}{EMBER}{'━' * (slash_w // 4)}{GOLD}{'━' * (slash_w // 4)}{WHITE_HOT}━━▶ ☀{RST}"
+    print(f"  {trail}")
+    print(f"  {GOLD}{BOLD}☀ 日ノ呼吸 • {name}{RST} {ASH}({jp}){RST}")
+
+    show_fetch = (args.startup or args.fetch) and not args.no_fetch
+    if show_fetch and SUNFETCH.is_file():
+        cmd = [str(SUNFETCH)]
+        if args.large:
+            cmd.append("--large")
+        elif args.ultra:
+            cmd.append("--ultra")
+        subprocess.run(cmd, check=False)
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Launch a 3-pane "Transparent World" tmux workspace for Yoriichi Terminal.
+if ! command -v tmux >/dev/null 2>&1; then
+  echo "tmux is required for sun-workspace." >&2
+  exit 1
+fi
+
+SESSION="sun-breathing"
+
+if tmux has-session -t "${SESSION}" 2>/dev/null; then
+  exec tmux attach-session -t "${SESSION}"
+fi
+
+MONITOR_CMD="top"
+if command -v btop >/dev/null 2>&1; then
+  MONITOR_CMD="btop"
+fi
+
+tmux new-session -d -s "${SESSION}" -n "hinokami" -c "${PWD}"
+tmux split-window -h -p 36 -t "${SESSION}:1" -c "${PWD}" "${MONITOR_CMD}"
+tmux split-window -v -p 42 -t "${SESSION}:1.2" -c "${PWD}"
+tmux send-keys -t "${SESSION}:1.3" "sun-palette" C-m
+tmux select-pane -t "${SESSION}:1.1"
+exec tmux attach-session -t "${SESSION}"

@@ -1,0 +1,113 @@
+# Yoriichi Tsugikuni (Sun Breathing) Multi-Pill Powerline Prompt
+
+"$schema" = 'https://starship.rs/config-schema.json'
+
+add_newline = true
+command_timeout = 1000
+
+format = """
+[░▒▓](#DC2626)\
+[ ☀ 日ノ呼吸 ](bg:#DC2626 fg:#FAF7F2 bold)\
+$username\
+[](bg:#F59E0B fg:#DC2626)\
+$directory\
+[](bg:#1C1618 fg:#F59E0B)\
+$git_branch\
+$git_status\
+[](fg:#1C1618)\
+$python\
+$nodejs\
+$golang\
+$rust\
+$cmd_duration\
+$line_break\
+$character"""
+
+right_format = """$status$time"""
+
+palette = "yoriichi"
+
+[palettes.yoriichi]
+obsidian = "#0D0A0B"
+surface = "#1C1618"
+crimson = "#DC2626"
+mark_red = "#EF4444"
+gold = "#F59E0B"
+amber = "#FBBF24"
+ember = "#EA580C"
+ivory = "#FAF7F2"
+ash = "#78716C"
+cyan = "#38BDF8"
+
+[username]
+show_always = false
+style_root = "bold bg:#991B1B fg:#FAF7F2"
+style_user = "bold bg:#DC2626 fg:#FAF7F2"
+format = "[⚠ MARK:$user ]($style)"
+
+[directory]
+style = "bold bg:#F59E0B fg:#0D0A0B"
+read_only = " "
+read_only_style = "bg:#F59E0B fg:#991B1B"
+truncation_length = 3
+truncation_symbol = "…/"
+format = "[  $path$read_only ]($style)"
+
+[git_branch]
+symbol = " "
+style = "bold bg:#1C1618 fg:#FBBF24"
+format = "[ $symbol$branch ]($style)"
+
+[git_status]
+style = "bold bg:#1C1618 fg:#EF4444"
+conflicted = "⚔ "
+ahead = "⇡${count} "
+behind = "⇣${count} "
+diverged = "⇕⇡${ahead_count}⇣${behind_count} "
+untracked = "?${count} "
+stashed = "*${count} "
+modified = "!${count} "
+staged = "+${count} "
+deleted = "✘${count} "
+format = "([$all_status$ahead_behind]($style))"
+
+[python]
+symbol = " "
+style = "fg:#FBBF24"
+format = " [$symbol$pyenv_prefix($version)]($style)"
+
+[nodejs]
+symbol = " "
+style = "fg:#FBBF24"
+format = " [$symbol($version)]($style)"
+
+[golang]
+symbol = " "
+style = "fg:#38BDF8"
+format = " [$symbol($version)]($style)"
+
+[rust]
+symbol = " "
+style = "fg:#EA580C"
+format = " [$symbol($version)]($style)"
+
+[cmd_duration]
+min_time = 1500
+style = "bold fg:#EA580C"
+format = " [⚡ $duration]($style)"
+
+[status]
+disabled = false
+style = "bold fg:#EF4444"
+format = "[✘ $status]($style) "
+
+[time]
+disabled = false
+time_format = "%H:%M"
+style = "fg:#78716C"
+format = "[🕒 $time]($style)"
+
+[character]
+success_symbol = "[❯](bold fg:#F59E0B)"
+error_symbol = "[✘](bold fg:#EF4444)"
+vimcmd_symbol = "[❮](bold fg:#38BDF8)"

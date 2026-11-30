@@ -1,0 +1,52 @@
+#!/usr/bin/env python3
+"""Diagnostics and live true-color palette preview for Yoriichi Terminal Suite."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import signal
+
+RST = "\033[0m"
+BOLD = "\033[1m"
+GOLD = "\033[38;2;245;158;11m"
+CRIMSON = "\033[38;2;220;38;38m"
+IVORY = "\033[38;2;245;239;230m"
+ASH = "\033[38;2;120;113;108m"
+BAMBOO = "\033[38;2;74;222;128m"
+MARK_RED = "\033[38;2;239;68;68m"
+
+PALETTE = [
+    ("Obsidian BG", "#0D0A0B", (13, 10, 11)),
+    ("Haori Crimson", "#DC2626", (220, 38, 38)),
+    ("Mark Red", "#EF4444", (239, 68, 68)),
+    ("Ember Orange", "#EA580C", (234, 88, 12)),
+    ("Solar Gold", "#F59E0B", (245, 158, 11)),
+    ("Sun Amber", "#FBBF24", (251, 191, 36)),
+    ("Warm Ivory", "#F5EFE6", (245, 239, 230)),
+    ("Transparent World", "#38BDF8", (56, 189, 248)),
+]
+
+TOOLS = ["kitty", "starship", "fastfetch", "tmux", "fzf", "zoxide", "eza", "bat", "batcat", "btop"]
+
+
+def main() -> None:
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+    print(f"\n  {GOLD}{BOLD}☀ YORIICHI TERMINAL DIAGNOSTICS & PALETTE{RST}")
+    print(f"  {ASH}{'─' * 52}{RST}")
+    for name, hx, (r, g, b) in PALETTE:
+        print(f"  \033[48;2;{r};{g};{b}m      {RST}  {IVORY}{name:<18}{RST} {GOLD}{hx}{RST}")
+
+    print(f"\n  {GOLD}{BOLD}Capabilities & CLI Tools:{RST}")
+    colorterm = os.environ.get("COLORTERM", "unset")
+    print(f"  {IVORY}COLORTERM:{RST} {colorterm}   {IVORY}TERM:{RST} {os.environ.get('TERM', 'unset')}")
+    print(f"  {IVORY}Nerd Glyphs:{RST} ☀          ⚡  ✦")
+    for tool in TOOLS:
+        ok = shutil.which(tool) is not None
+        badge = f"{BAMBOO}✔ installed{RST}" if ok else f"{MARK_RED}✘ missing (run sun-setup){RST}"
+        print(f"    {IVORY}{tool:<12}{RST} {badge}")
+    print()
+
+
+if __name__ == "__main__":
+    main()

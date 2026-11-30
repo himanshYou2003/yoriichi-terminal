@@ -1,0 +1,324 @@
+#!/usr/bin/env python3
+"""Transparent World (透き通る世界) live X-Ray system, network & process HUD."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import select
+import shutil
+import signal
+import subprocess
+import sys
+import termios
+import time
+import tty
+from pathlib import Path
+
+RST = "\033[0m"
+BOLD = "\033[1m"
+CRIMSON = "\033[38;2;220;38;38m"
+MARK_RED = "\033[38;2;239;68;68m"
+GOLD = "\033[38;2;245;158;11m"
+AMBER = "\033[38;2;251;191;36m"
+IVORY = "\033[38;2;245;239;230m"
+ASH = "\033[38;2;120;113;108m"
+CYAN = "\033[38;2;56;189;248m"
+BAMBOO = "\033[38;2;74;222;128m"
+
+SGR_MOUSE_RE = re.compile(r"^\[<(\d+);(\d+);(\d+)([Mm])$")
+PROTECTED_PIDS = {1, os.getpid(), os.getppid()}
+
+
+def read_net_bytes() -> tuple[int, int]:
+    rx_total = tx_total = 0
+    try:
+        for line in Path("/proc/net/dev").read_text().splitlines()[2:]:
+            if ":" not in line:
+                continue
+            iface, data = line.split(":", 1)
+            if iface.strip() == "lo":
+                continue
+            cols = data.split()
+            if len(cols) >= 9:
+                rx_total += int(cols[0])
+                tx_total += int(cols[8])
+    except OSError:
+        pass
+    return rx_total, tx_total
+
+
+def read_vitals() -> tuple[float, int, float]:
+    load1 = 0.0
+    try:
+        load1 = os.getloadavg()[0]
+    except OSError:
+        pass
+    mem_pct = 0.0
+    total = avail = 0
+    try:
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            if line.startswith("MemTotal:"):
+                total = int(line.split()[1])
+            elif line.startswith("MemAvailable:"):
+                avail = int(line.split()[1])
+                break
+        if total > 0:
+            mem_pct = (total - avail) * 100.0 / total
+    except OSError:
+        pass
+    return load1, os.cpu_count() or 1, mem_pct
+
+
+def read_top_processes(limit: int = 10) -> list[tuple[int, float, float, str]]:
+    procs: list[tuple[int, float, float, str]] = []
+    try:
+        out = subprocess.check_output(
+            ["ps", "-eo", "pid=,pcpu=,pmem=,comm=", "--sort=-pcpu"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=1.0,
+        )
+        for line in out.splitlines()[:limit]:
+            parts = line.split(None, 3)
+            if len(parts) == 4:
+                procs.append((int(parts[0]), float(parts[1]), float(parts[2]), parts[3]))
+    except Exception:
+        pass
+    return procs
+
+
+def read_open_ports(limit: int = 6) -> list[str]:
+    ports: list[str] = []
+    if shutil.which("ss"):
+        try:
+            out = subprocess.check_output(["ss", "-tulnH"], stderr=subprocess.DEVNULL, text=True, timeout=0.8)
+            for line in out.splitlines():
+                cols = line.split()
+                if len(cols) >= 5:
+                    ports.append(f"{cols[0].upper():<4} {cols[4]}")
+                if len(ports) >= limit:
+                    break
+        except Exception:
+            pass
+    return ports
+
+
+def bar(pct: float, width: int = 14) -> str:
+    pct = max(0.0, min(100.0, pct))
+    filled = int(round((pct / 100.0) * width))
+    col = BAMBOO if pct < 50 else (GOLD if pct < 80 else MARK_RED)
+    return f"{col}{'█' * filled}{ASH}{'░' * (width - filled)}{RST}"
+
+
+def sparkline(vals: list[float]) -> str:
+    blocks = "▁▂▃▄▅▆▇█"
+    if not vals:
+        return "▁"
+    mx = max(max(vals), 0.1)
+    return "".join(blocks[min(7, int((v / mx) * 7.99))] for v in vals)
+
+
+def render_hud(
+    cols: int,
+    procs: list[tuple[int, float, float, str]],
+    ports: list[str],
+    sel_idx: int,
+    rx_kbs: float,
+    tx_kbs: float,
+    cpu_hist: list[float],
+    status_msg: str,
+) -> tuple[list[str], int]:
+    """Build HUD lines and return (lines, 1-indexed start row of process table)."""
+    load1, cores, mem_pct = read_vitals()
+    cpu_pct = min(100.0, (load1 / cores) * 100.0)
+    w = max(56, min(cols - 2, 92))
+    border = "─" * (w - 2)
+
+    lines = [
+        f"{CYAN}{BOLD} ◉ TRANSPARENT WORLD // X-RAY SYSTEM COCKPIT{RST}  {ASH}{time.strftime('%H:%M:%S')}{RST}",
+        f"{CRIMSON}╭{border}╮{RST}",
+        f"{CRIMSON}│{RST} {GOLD}CPU{RST}  {bar(cpu_pct)} {IVORY}{cpu_pct:5.1f}%{RST} {ASH}({load1:.2f}/{cores}c){RST}  {GOLD}{sparkline(cpu_hist)}{RST}",
+        f"{CRIMSON}│{RST} {GOLD}MEM{RST}  {bar(mem_pct)} {IVORY}{mem_pct:5.1f}%{RST}   {CYAN}NET{RST} ↓{BAMBOO}{rx_kbs:6.1f} KB/s{RST}  ↑{AMBER}{tx_kbs:6.1f} KB/s{RST}",
+        f"{CRIMSON}├{border}┤{RST}",
+        f"{CRIMSON}│{RST} {GOLD}{BOLD}HEARTBEATS (Top Processes){RST}                     {ASH}[s] Sever (SIGTERM){RST}",
+        f"{CRIMSON}│{RST} {ASH}{'PID':>7}  {'CPU%':>6}  {'MEM%':>6}  {'COMMAND':<24} {'STATE'}{RST}",
+    ]
+    proc_start_row = len(lines) + 1
+    for i, (pid, pcpu, pmem, comm) in enumerate(procs):
+        state = f"{MARK_RED}WEAK POINT{RST}" if pcpu >= 25.0 else (f"{GOLD}ACTIVE{RST}" if pcpu >= 5.0 else f"{ASH}CALM{RST}")
+        if i == sel_idx:
+            lines.append(
+                f"{CRIMSON}│{RST}\033[48;2;127;29;29m{GOLD}{BOLD}❯{pid:>6}  {pcpu:5.1f}%  {pmem:5.1f}%  {comm[:24]:<24} {RST}{state}"
+            )
+        else:
+            lines.append(
+                f"{CRIMSON}│{RST} {IVORY}{pid:>6}  {pcpu:5.1f}%  {pmem:5.1f}%  {comm[:24]:<24} {RST}{state}"
+            )
+
+    lines.append(f"{CRIMSON}├{border}┤{RST}")
+    lines.append(f"{CRIMSON}│{RST} {CYAN}{BOLD}OPEN PORTS (Listening Sockets){RST}")
+    if ports:
+        for p in ports:
+            lines.append(f"{CRIMSON}│{RST}   {CYAN}◆{RST} {IVORY}{p}{RST}")
+    else:
+        lines.append(f"{CRIMSON}│{RST}   {ASH}No listening TCP/UDP sockets detected{RST}")
+
+    lines.append(f"{CRIMSON}╰{border}╯{RST}")
+    if status_msg:
+        lines.append(f"  {status_msg}")
+    lines.append(f"  {ASH}↑/↓ or Click row • s Sever PID • r Refresh • q/Esc Close{RST}")
+    return lines, proc_start_row
+
+
+def parse_event(fd: int) -> tuple[str, int | None]:
+    b = os.read(fd, 1)
+    if b == b"\x1b":
+        buf = bytearray()
+        while select.select([fd], [], [], 0.03)[0]:
+            ch = os.read(fd, 1)
+            if not ch:
+                break
+            buf.extend(ch)
+            if len(buf) >= 2 and (64 <= buf[-1] <= 126) and buf[0:1] in (b"[", b"O"):
+                break
+            if len(buf) >= 32:
+                break
+        seq = buf.decode("ascii", "ignore")
+        if seq in ("[A", "OA"):
+            return ("UP", None)
+        if seq in ("[B", "OB"):
+            return ("DOWN", None)
+        m = SGR_MOUSE_RE.match(seq)
+        if m:
+            btn, row, kind = int(m.group(1)), int(m.group(3)), m.group(4)
+            if btn == 0 and kind == "M":
+                return ("CLICK", row)
+            if btn == 64:
+                return ("UP", None)
+            if btn == 65:
+                return ("DOWN", None)
+        return ("ESC" if not seq else "NOOP", None)
+    if b in (b"q", b"Q", b"\x03"):
+        return ("QUIT", None)
+    if b == b"k":
+        return ("UP", None)
+    if b == b"j":
+        return ("DOWN", None)
+    if b in (b"s", b"S"):
+        return ("SEVER", None)
+    if b in (b"r", b"R"):
+        return ("REFRESH", None)
+    return ("NOOP", None)
+
+
+def sever_process(fd: int, pid: int, comm: str) -> str:
+    if pid in PROTECTED_PIDS:
+        return f"{MARK_RED}✘ Refused: PID {pid} ({comm}) is protected.{RST}"
+    sys.stdout.write(f"\n  {MARK_RED}{BOLD}⚔ Sever PID {pid} ({comm}) with SIGTERM? [y/N]: {RST}")
+    sys.stdout.flush()
+    ch = os.read(fd, 1)
+    if ch not in (b"y", b"Y"):
+        return f"{ASH}Sever cancelled.{RST}"
+    try:
+        os.kill(pid, signal.SIGTERM)
+        sun_notify = Path(__file__).resolve().parent / "sun-notify"
+        if sun_notify.is_file():
+            subprocess.Popen([str(sun_notify), "--kind", "sever", "--detail", f"{comm} (PID {pid})"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return f"{GOLD}☀ Severed PID {pid} ({comm}) via SIGTERM.{RST}"
+    except ProcessLookupError:
+        return f"{ASH}PID {pid} already exited.{RST}"
+    except PermissionError:
+        return f"{MARK_RED}✘ Permission denied for PID {pid} ({comm}).{RST}"
+
+
+def restore() -> None:
+    try:
+        sys.stdout.write("\033[?1006l\033[?1000l\033[?1049l\033[?25h" + RST)
+        sys.stdout.flush()
+    except BrokenPipeError:
+        pass
+
+
+def main() -> int:
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+    signal.signal(signal.SIGINT, lambda *_: (restore(), sys.exit(130)))
+
+    parser = argparse.ArgumentParser(description="Transparent World X-Ray system cockpit")
+    parser.add_argument("--once", action="store_true", help="Print one snapshot and exit")
+    args = parser.parse_args()
+
+    rx0, tx0 = read_net_bytes()
+    t_prev = time.monotonic()
+    cpu_hist: list[float] = []
+
+    if args.once or not (sys.stdin.isatty() and sys.stdout.isatty()):
+        cols = shutil.get_terminal_size((90, 30)).columns
+        load1, cores, _ = read_vitals()
+        cpu_hist.append(min(100.0, (load1 / cores) * 100.0))
+        lines, _ = render_hud(cols, read_top_processes(8), read_open_ports(5), 0, 0.0, 0.0, cpu_hist, "")
+        print("\n".join(lines))
+        return 0
+
+    fd = sys.stdin.fileno()
+    old_attrs = termios.tcgetattr(fd)
+    sys.stdout.write("\033[?1049h\033[?25l\033[?1000h\033[?1006h")
+    sys.stdout.flush()
+
+    sel_idx = 0
+    status_msg = ""
+    procs = read_top_processes(9)
+    ports = read_open_ports(5)
+    rx_kbs = tx_kbs = 0.0
+
+    try:
+        tty.setcbreak(fd)
+        while True:
+            cols = shutil.get_terminal_size((90, 30)).columns
+            load1, cores, _ = read_vitals()
+            cpu_hist.append(min(100.0, (load1 / cores) * 100.0))
+            cpu_hist = cpu_hist[-12:]
+            if procs:
+                sel_idx = max(0, min(sel_idx, len(procs) - 1))
+
+            lines, proc_start_row = render_hud(cols, procs, ports, sel_idx, rx_kbs, tx_kbs, cpu_hist, status_msg)
+            sys.stdout.write("\033[H\033[J" + "\n".join(lines) + "\n")
+            sys.stdout.flush()
+
+            rlist, _, _ = select.select([fd], [], [], 1.0)
+            if rlist:
+                ev, row = parse_event(fd)
+                if ev == "QUIT" or ev == "ESC":
+                    break
+                if ev == "UP" and procs:
+                    sel_idx = (sel_idx - 1) % len(procs)
+                elif ev == "DOWN" and procs:
+                    sel_idx = (sel_idx + 1) % len(procs)
+                elif ev == "CLICK" and row is not None and procs:
+                    clicked = row - proc_start_row
+                    if 0 <= clicked < len(procs):
+                        sel_idx = clicked
+                elif ev == "SEVER" and procs:
+                    pid, _, _, comm = procs[sel_idx]
+                    status_msg = sever_process(fd, pid, comm)
+                    procs = read_top_processes(9)
+                continue
+
+            # Periodic 1s refresh
+            now = time.monotonic()
+            dt = max(0.2, now - t_prev)
+            rx1, tx1 = read_net_bytes()
+            rx_kbs = max(0.0, (rx1 - rx0) / 1024.0 / dt)
+            tx_kbs = max(0.0, (tx1 - tx0) / 1024.0 / dt)
+            rx0, tx0, t_prev = rx1, tx1, now
+            procs = read_top_processes(9)
+            ports = read_open_ports(5)
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old_attrs)
+        restore()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
