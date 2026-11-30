@@ -14,8 +14,8 @@ Optional lightweight modes:
 # Core dependencies only (zsh, tmux, python3, numpy, pillow, font, configs — skips kitty/starship/btop)
 curl -fsSL https://raw.githubusercontent.com/himanshYou2003/yoriichi-terminal/main/bootstrap.sh | bash -s -- --core-only
 
-# Also theme GNOME Terminal's default profile
-curl -fsSL https://raw.githubusercontent.com/himanshYou2003/yoriichi-terminal/main/bootstrap.sh | bash -s -- --with-gnome
+# Skip applying colors to GNOME Terminal
+curl -fsSL https://raw.githubusercontent.com/himanshYou2003/yoriichi-terminal/main/bootstrap.sh | bash -s -- --no-gnome
 ```
 
 ## Commands

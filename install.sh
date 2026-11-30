@@ -6,7 +6,7 @@ SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 BACKUP_DIR="${HOME}/.yoriichi-backup-$(date +%Y%m%d-%H%M%S)"
 CONFIGS_ONLY=0
 CORE_ONLY=0
-WITH_GNOME=0
+WITH_GNOME=1
 BACKED_UP=0
 
 for arg in "$@"; do
@@ -14,12 +14,13 @@ for arg in "$@"; do
     --configs-only) CONFIGS_ONLY=1 ;;
     --core-only)    CORE_ONLY=1 ;;
     --with-gnome)   WITH_GNOME=1 ;;
+    --no-gnome)     WITH_GNOME=0 ;;
     -h|--help)
       cat <<'EOF'
-Usage: ./install.sh [--core-only] [--configs-only] [--with-gnome]
+Usage: ./install.sh [--core-only] [--configs-only] [--no-gnome]
   --core-only     Install only required core packages (zsh, tmux, python3, numpy, pillow, libnotify) + font + configs.
   --configs-only  Install theme, tools, and shell configs without running package managers or downloading fonts.
-  --with-gnome    Also apply palette to GNOME Terminal's default profile (requires dconf-cli).
+  --no-gnome      Skip applying the Yoriichi palette to GNOME Terminal.
 EOF
       exit 0
       ;;
@@ -151,12 +152,23 @@ if ! grep -q '^# >>> yoriichi-terminal >>>$' "${ZSHRC}"; then
 EOF
 fi
 
-if (( WITH_GNOME == 1 )); then
+if (( CONFIGS_ONLY == 0 )) && (( WITH_GNOME == 1 )); then
   bash "${SCRIPT_DIR}/gnome-terminal/apply-yoriichi.sh"
+fi
+
+ZSH_BIN="$(command -v zsh || true)"
+CURRENT_SHELL="$(getent passwd "${USER:-$(id -un)}" 2>/dev/null | cut -d: -f7 || echo "${SHELL:-}")"
+if (( CONFIGS_ONLY == 0 )) && [[ -n "${ZSH_BIN}" ]] && [[ "$(basename "${CURRENT_SHELL}")" != "zsh" ]]; then
+  echo "☀ Setting default login shell to zsh (${ZSH_BIN})..."
+  sudo chsh -s "${ZSH_BIN}" "${USER:-$(id -un)}" 2>/dev/null || chsh -s "${ZSH_BIN}" 2>/dev/null || true
 fi
 
 echo "☀ Yoriichi Tsugikuni terminal setup complete."
 if (( BACKED_UP == 1 )); then
   echo "  Backups saved to: ${BACKUP_DIR}"
 fi
-echo "  Run 'exec zsh' (or open 'kitty') to enter Sun Breathing mode."
+if [[ "$(basename "${SHELL:-}")" != "zsh" ]]; then
+  echo "  Run 'exec zsh' now (or log out/in for GNOME Terminal, or open 'kitty') to enter Sun Breathing mode."
+else
+  echo "  Open a new terminal tab (or run 'exec zsh' / 'kitty') to enter Sun Breathing mode."
+fi
