@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+  echo "Usage: sun-setup  (installs optional kitty, starship, fastfetch, fzf, zoxide, eza, bat, btop via apt)"
+  exit 0
+fi
+
 # Install optional Kali packages for the full Yoriichi Tsugikuni terminal experience.
 echo "☀ Installing Kitty, Starship, Fastfetch, fzf, zoxide, eza, bat, and btop..."
 sudo apt-get update

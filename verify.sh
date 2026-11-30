@@ -3,7 +3,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 
-echo "[1/7] Syntax checking shell and Python tools..."
+echo "[1/8] Syntax checking shell and Python tools..."
 bash -n "${SCRIPT_DIR}/bootstrap.sh"
 bash -n "${SCRIPT_DIR}/install.sh"
 bash -n "${SCRIPT_DIR}/uninstall.sh"
@@ -28,7 +28,7 @@ python3 -m py_compile \
   "${SCRIPT_DIR}/bin/sun-notify" \
   "${SCRIPT_DIR}/bin/sun-palette"
 
-echo "[2/7] Validating TOML, JSON, XML, Konsole INI, and portrait assets..."
+echo "[2/8] Validating TOML, JSON, XML, Konsole INI, and portrait assets..."
 python3 - <<PY
 import configparser, json, tomllib, xml.etree.ElementTree as ET
 from pathlib import Path
@@ -70,17 +70,22 @@ for asset in [
     assert p.is_file() and p.stat().st_size > 0, f"Missing or empty asset: {p}"
 PY
 
-echo "[3/7] Testing tmux configuration syntax..."
+echo "[3/8] Testing tmux configuration syntax..."
 TEST_HOME="$(mktemp -d)"
 trap 'rm -rf "${TEST_HOME}"' EXIT
 chmod 700 "${TEST_HOME}"
 tmux -S "${TEST_HOME}/tmux.sock" -f "${SCRIPT_DIR}/tmux/tmux.conf" start-server \; kill-server
 
-echo "[4/7] Testing interactive tools (y, sunfetch, hinokami, tcb, sun-palette)..."
+echo "[4/8] Running Senior QA checks across every README command & flag..."
 "${SCRIPT_DIR}/bin/y" --startup --fast | grep -F "YORIICHI TSUGIKUNI" >/dev/null
+"${SCRIPT_DIR}/bin/y" --fetch --fast | grep -F "YORIICHI TSUGIKUNI" >/dev/null
+"${SCRIPT_DIR}/bin/y" --large --fast | grep -F "YORIICHI TSUGIKUNI" >/dev/null
+"${SCRIPT_DIR}/bin/y" --ultra --fast | grep -F "YORIICHI TSUGIKUNI" >/dev/null
+"${SCRIPT_DIR}/bin/y" --sound --fast | grep -F "日ノ呼吸" >/dev/null
+"${SCRIPT_DIR}/bin/y" --no-sound --fast | grep -F "日ノ呼吸" >/dev/null
 "${SCRIPT_DIR}/bin/y" 13 --fast | grep -F "Thirteenth Form" >/dev/null
 if "${SCRIPT_DIR}/bin/y" 13 --fast | grep -F "YORIICHI TSUGIKUNI" >/dev/null; then
-  echo "Expected plain y without --startup/--fetch not to repeat sunfetch" >&2
+  echo "Expected plain y without --startup/--fetch/--large/--ultra not to repeat sunfetch" >&2
   exit 1
 fi
 if "${SCRIPT_DIR}/bin/y" 99 --fast 2>/dev/null; then
@@ -88,16 +93,30 @@ if "${SCRIPT_DIR}/bin/y" 99 --fast 2>/dev/null; then
   exit 1
 fi
 "${SCRIPT_DIR}/bin/sunfetch" | grep -F "YORIICHI TSUGIKUNI" >/dev/null
+"${SCRIPT_DIR}/bin/sunfetch" --hd | grep -F "YORIICHI TSUGIKUNI" >/dev/null
+"${SCRIPT_DIR}/bin/sunfetch" --large | grep -F "YORIICHI TSUGIKUNI" >/dev/null
+"${SCRIPT_DIR}/bin/sunfetch" --ultra | grep -F "YORIICHI TSUGIKUNI" >/dev/null
+"${SCRIPT_DIR}/bin/sunfetch" --compact | grep -F "YORIICHI TSUGIKUNI" >/dev/null
+"${SCRIPT_DIR}/bin/hinokami" --fast | grep -F "Form" >/dev/null
 "${SCRIPT_DIR}/bin/hinokami" --all --fast | grep -F "Thirteenth Form" >/dev/null
 "${SCRIPT_DIR}/bin/hinokami" 1 --fast | grep -F "First Form" >/dev/null
 if "${SCRIPT_DIR}/bin/hinokami" 99 --fast 2>/dev/null; then
   echo "Expected hinokami 99 to fail" >&2
   exit 1
 fi
-if "${SCRIPT_DIR}/bin/tcb" 0 2>/dev/null; then
-  echo "Expected tcb 0 to fail" >&2
+if "${SCRIPT_DIR}/bin/tcb" 0 2>/dev/null || "${SCRIPT_DIR}/bin/tcb" 481 2>/dev/null; then
+  echo "Expected out-of-range tcb to fail" >&2
   exit 1
 fi
+"${SCRIPT_DIR}/bin/sun-setup" --help | grep -F "Usage: sun-setup" >/dev/null
+"${SCRIPT_DIR}/bin/sun-workspace" --help | grep -F "Usage: sun-workspace" >/dev/null
+TMUX_TMPDIR="${TEST_HOME}" bash -c '
+  tmux -S "${TMUX_TMPDIR}/ws.sock" new-session -d -s dummy
+  TMUX="${TMUX_TMPDIR}/ws.sock,1,0" "'"${SCRIPT_DIR}"'/bin/sun-workspace" --no-attach
+  panes="$(tmux -S "${TMUX_TMPDIR}/ws.sock" list-panes -t sun-breathing | wc -l)"
+  tmux -S "${TMUX_TMPDIR}/ws.sock" kill-server
+  [[ "${panes}" -eq 3 ]] || { echo "Expected 3 panes, got ${panes}" >&2; exit 1; }
+'
 "${SCRIPT_DIR}/bin/sun-palette" | grep -F "#DC2626" >/dev/null
 "${SCRIPT_DIR}/bin/sun-hub" --list | grep -F "Full-Screen Sun Strike" >/dev/null
 python3 - <<PY
@@ -159,30 +178,60 @@ ratio = w_sub / max(1, h_sub)
 assert 1.75 <= ratio <= 2.25, f"Expected ~2:1 sub-pixel ratio (1:1 visual square), got {ratio:.2f}"
 PY
 python3 - <<PY
-import os, pty
-for args in (["1"], ["3"], ["6"], ["8"], ["10"], ["11"], ["13"], ["1", "--cut"]):
+import os, pty, time
+
+def run_pty(cmd, send_bytes=None):
     pid, fd = pty.fork()
     if pid == 0:
-        os.execv("${SCRIPT_DIR}/bin/y", ["y", *args, "--no-fetch"])
-    else:
-        chunks = []
-        while True:
-            try:
-                d = os.read(fd, 4096)
-                if not d:
-                    break
-                chunks.append(d)
-            except OSError:
+        env = dict(os.environ)
+        env["YORIICHI_NO_SOUND"] = "1"
+        os.execvpe(cmd[0], cmd, env)
+    chunks = []
+    if send_bytes:
+        time.sleep(0.18)
+        os.write(fd, send_bytes)
+    while True:
+        try:
+            d = os.read(fd, 4096)
+            if not d:
                 break
-        _, st = os.waitpid(pid, 0)
-        assert os.WEXITSTATUS(st) == 0, f"PTY y {args} exited {os.WEXITSTATUS(st)}"
-        out = b"".join(chunks).decode("utf-8", "replace")
-        assert "日ノ呼吸" in out and "\033[?25h" in out
-        assert "\033[?1049h" in out and "\033[?1049l" in out, "expected alternate screen wrapper"
-        assert "\033[2J" not in out, "unexpected main-screen erase causing scrollback gap"
+            chunks.append(d)
+        except OSError:
+            break
+    _, st = os.waitpid(pid, 0)
+    return os.WEXITSTATUS(st), b"".join(chunks).decode("utf-8", "replace")
+
+# Test all 7 strike choreographies + Reality Slash --cut
+for args in (["1"], ["3"], ["6"], ["8"], ["10"], ["11"], ["13"], ["1", "--cut"]):
+    rc, out = run_pty(["${SCRIPT_DIR}/bin/y", *args, "--no-fetch"])
+    assert rc == 0, f"PTY y {args} exited {rc}"
+    assert "日ノ呼吸" in out and "\033[?25h" in out
+    assert "\033[?1049h" in out and "\033[?1049l" in out, "expected alternate screen wrapper"
+    assert "\033[2J" not in out, "unexpected main-screen erase causing scrollback gap"
+
+# Test interactive quit ('q') for tw, sun-hub, and tcb
+rc, out = run_pty(["${SCRIPT_DIR}/bin/tw"], b"q")
+assert rc == 0 and "\033[?1006l" in out and "\033[?1049l" in out, f"tw quit failed: {rc}"
+
+rc, out = run_pty(["${SCRIPT_DIR}/bin/sun-hub"], b"q")
+assert rc == 0 and "\033[?1006l" in out and "\033[?1049l" in out, f"sun-hub quit failed: {rc}"
+
+rc, out = run_pty(["${SCRIPT_DIR}/bin/tcb", "1"], b"q")
+assert rc == 130 and "\033[?25h" in out, f"tcb quit failed: {rc}"
+
+# Verify sound hook fires by default when y animates (mocking sound player)
+import unittest.mock, importlib.machinery, importlib.util
+loader = importlib.machinery.SourceFileLoader("y_mod", "${SCRIPT_DIR}/bin/y")
+spec = importlib.util.spec_from_loader("y_mod", loader)
+y_mod = importlib.util.module_from_spec(spec)
+loader.exec_module(y_mod)
+with unittest.mock.patch.object(y_mod.subprocess, "Popen") as mock_popen:
+    y_mod.play_sound_async()
+    if y_mod.shutil.which("pw-play") or y_mod.shutil.which("paplay"):
+        assert mock_popen.called, "Expected play_sound_async to invoke audio player"
 PY
 
-echo "[5/7] Running interactive zsh hooks and powerline prompt smoke tests..."
+echo "[5/8] Running interactive zsh hooks and powerline prompt smoke tests..."
 touch "${TEST_HOME}/.zshrc"
 ZDOTDIR="${TEST_HOME}" HOME="${TEST_HOME}" YORIICHI_NO_BANNER=1 zsh -i -c '
   source "'"${SCRIPT_DIR}"'/zsh/yoriichi.zsh" || exit 1
@@ -204,7 +253,7 @@ ZDOTDIR="${TEST_HOME}" HOME="${TEST_HOME}" YORIICHI_NO_BANNER=1 zsh -i -c '
   echo "zsh hooks ok"
 ' </dev/null
 
-echo "[6/7] Testing install.sh --configs-only idempotency..."
+echo "[6/8] Testing install.sh --configs-only idempotency..."
 HOME="${TEST_HOME}" bash "${SCRIPT_DIR}/install.sh" --configs-only
 HOME="${TEST_HOME}" bash "${SCRIPT_DIR}/install.sh" --configs-only
 
@@ -238,7 +287,7 @@ do
   [[ -e "${expected}" ]] || { echo "Missing installed file: ${expected}" >&2; exit 1; }
 done
 
-echo "[7/7] Testing uninstall.sh cleanup..."
+echo "[7/8] Testing uninstall.sh cleanup..."
 HOME="${TEST_HOME}" bash "${SCRIPT_DIR}/uninstall.sh"
 if grep -q 'yoriichi-terminal' "${TEST_HOME}/.zshrc"; then
   echo "zshrc fence still present after uninstall" >&2

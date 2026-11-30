@@ -74,7 +74,12 @@ def play_sound_async() -> None:
     if not player:
         return
     try:
-        subprocess.Popen([player, str(STRIKE_WAV)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.Popen(
+            [player, str(STRIKE_WAV)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
     except OSError:
         pass
 
@@ -563,10 +568,11 @@ def main() -> int:
     parser.add_argument("--fetch", action="store_true", help="Also display sunfetch after strike")
     parser.add_argument("--no-fetch", action="store_true", help="Run strike effect without sunfetch")
     parser.add_argument("--fast", action="store_true", help="Skip frame animation")
-    parser.add_argument("--sound", action="store_true", help="Play synthesized katana strike sound")
+    parser.add_argument("--sound", action="store_true", help="Force katana strike sound on (enabled by default)")
+    parser.add_argument("--no-sound", action="store_true", help="Mute katana strike sound")
     parser.add_argument("--cut", action="store_true", help="Reality Slash: slice current terminal text diagonally")
-    parser.add_argument("--large", action="store_true", help="Pass --large to sunfetch")
-    parser.add_argument("--ultra", action="store_true", help="Pass --ultra to sunfetch")
+    parser.add_argument("--large", action="store_true", help="Display sunfetch with --large portrait")
+    parser.add_argument("--ultra", action="store_true", help="Display sunfetch with --ultra portrait")
     args = parser.parse_args()
 
     if args.form is not None and not (1 <= args.form <= 13):
@@ -576,7 +582,7 @@ def main() -> int:
     num, name, jp, style = FORMS[args.form - 1] if args.form else random.choice(FORMS)
     tsize = shutil.get_terminal_size((80, 24))
     cols, rows = tsize.columns, tsize.lines
-    use_sound = args.sound or os.environ.get("YORIICHI_SOUND") == "1"
+    use_sound = args.sound or (not args.no_sound and os.environ.get("YORIICHI_NO_SOUND") != "1")
 
     if not args.fast and sys.stdout.isatty():
         if args.cut:
@@ -597,7 +603,7 @@ def main() -> int:
     print(f"  {trail}")
     print(f"  {GOLD}{BOLD}☀ 日ノ呼吸 • {name}{RST} {ASH}({jp}){RST}")
 
-    show_fetch = (args.startup or args.fetch) and not args.no_fetch
+    show_fetch = (args.startup or args.fetch or args.large or args.ultra) and not args.no_fetch
     if show_fetch and SUNFETCH.is_file():
         cmd = [str(SUNFETCH)]
         if args.large:

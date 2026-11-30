@@ -1,5 +1,7 @@
 # Yoriichi Tsugikuni Terminal Suite (Sun Breathing)
 
+![Yoriichi Tsugikuni Terminal Preview](assets/preview.png)
+
 Full-stack Yoriichi Tsugikuni Linux terminal theme & interactive suite: real-time NumPy fire silhouette, 3D spinning Nichirin katana, full-screen Sun Breathing strikes, Reality Slash screen cleaver, Transparent World system cockpit, styled GNOME notifications, powerline prompt, and `tmux` popups.
 
 ## Global One-Line Install (Any Linux Distro)
@@ -17,7 +19,7 @@ curl -fsSL https://raw.githubusercontent.com/himanshYou2003/yoriichi-terminal/ma
 ```
 
 ## Commands
-- `y` (`y [1-13]`, `y --cut`, `y --sound`, `y --fetch`, `y --large`, `y --ultra`): Triggers one of 7 Sun Breathing strike choreographies across all 13 Forms (`y --cut` runs Reality Slash over your live screen text).
+- `y` (`y [1-13]`, `y --cut`, `y --sound`, `y --no-sound`, `y --fetch`, `y --large`, `y --ultra`): Triggers one of 7 Sun Breathing strike choreographies across all 13 Forms with katana audio enabled by default (`y --cut` runs Reality Slash; `--no-sound` or `YORIICHI_NO_SOUND=1` mutes audio).
 - `yoriichi-fire`: Real-time NumPy 2D Hinokami fire simulation burning behind Yoriichi's silhouette.
 - `nichirin-3d`: Real-time 3D spinning Nichirin katana wrapped in a helical flame vortex.
 - `tw`: Transparent World X-Ray system cockpit (CPU/MEM/Net rates, open listening ports, clickable process table with `[s]` Sever).
