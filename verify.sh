@@ -55,6 +55,9 @@ assert "Background" in cp and "Foreground" in cp, "Konsole colorscheme missing s
 
 for asset in [
     "yoriichi.jpg",
+    "yoriichi-mark.jpg",
+    "yoriichi-mark.png",
+    "yoriichi-face.ansi",
     "yoriichi-bg.png",
     "yoriichi-portrait.ansi",
     "yoriichi-portrait-compact.ansi",
@@ -97,6 +100,16 @@ fi
 "${SCRIPT_DIR}/bin/sunfetch" --large | grep -F "YORIICHI TSUGIKUNI" >/dev/null
 "${SCRIPT_DIR}/bin/sunfetch" --ultra | grep -F "YORIICHI TSUGIKUNI" >/dev/null
 "${SCRIPT_DIR}/bin/sunfetch" --compact | grep -F "YORIICHI TSUGIKUNI" >/dev/null
+"${SCRIPT_DIR}/bin/sunfetch" --face | grep -F "YORIICHI TSUGIKUNI" >/dev/null
+python3 - <<PY
+import re
+from pathlib import Path
+# Ensure white background was stripped cleanly and Burgundy wine tone is active
+mark_ansi = Path("${SCRIPT_DIR}/assets/yoriichi-portrait.ansi").read_text(encoding="utf-8")
+assert "255;255;255m" not in mark_ansi, "White background leaked into Mark portrait"
+rgb_matches = [tuple(map(int, m)) for m in re.findall(r"\033\[38;2;(\d+);(\d+);(\d+)m", mark_ansi)]
+assert any(r >= 100 and b >= 28 and r > b * 2 for r, g, b in rgb_matches), "Expected Burgundy RGB undertone"
+PY
 "${SCRIPT_DIR}/bin/hinokami" --fast | grep -F "Form" >/dev/null
 "${SCRIPT_DIR}/bin/hinokami" --all --fast | grep -F "Thirteenth Form" >/dev/null
 "${SCRIPT_DIR}/bin/hinokami" 1 --fast | grep -F "First Form" >/dev/null

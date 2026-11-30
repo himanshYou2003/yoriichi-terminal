@@ -27,7 +27,7 @@ def is_black_bg(r: int, g: int, b: int, threshold: int = 14) -> bool:
 
 
 def trim_black_border(img: Image.Image, threshold: int = 12) -> Image.Image:
-    """Crop empty pure-black border so every terminal column renders Yoriichi detail."""
+    """Crop empty pure-black border into a 1:1 square so every column renders crisp detail."""
     w, h = img.size
     px = img.load()
     min_x, min_y, max_x, max_y = w, h, 0, 0
@@ -45,14 +45,65 @@ def trim_black_border(img: Image.Image, threshold: int = 12) -> Image.Image:
                     max_y = y
     if min_x >= max_x or min_y >= max_y:
         return img
-    pad_x = max(2, int((max_x - min_x) * 0.02))
-    pad_y = max(2, int((max_y - min_y) * 0.02))
-    return img.crop((
-        max(0, min_x - pad_x),
-        max(0, min_y - pad_y),
-        min(w, max_x + pad_x + 1),
-        min(h, max_y + pad_y + 1),
-    ))
+    side = max(max_x - min_x + 1, max_y - min_y + 1)
+    pad = max(2, int(side * 0.04))
+    side += pad * 2
+    cx = (min_x + max_x) // 2
+    cy = (min_y + max_y) // 2
+    x0 = max(0, cx - side // 2)
+    y0 = max(0, cy - side // 2)
+    x1 = min(w, x0 + side)
+    y1 = min(h, y0 + side)
+    cropped = img.crop((x0, y0, x1, y1))
+    if cropped.width != cropped.height:
+        sq = max(cropped.width, cropped.height)
+        canvas = Image.new("RGB", (sq, sq), (0, 0, 0))
+        canvas.paste(cropped, ((sq - cropped.width) // 2, (sq - cropped.height) // 2))
+        return canvas
+    return cropped
+
+
+def strip_white_bg(img: Image.Image, burgundy: bool = True) -> tuple[Image.Image, Image.Image]:
+    """Convert white-background Mark art to black-bg RGB (Burgundy-tinted) and transparent RGBA."""
+    rgb = img.convert("RGB")
+    rgba = Image.new("RGBA", rgb.size, (0, 0, 0, 0))
+    px = rgb.load()
+    out_rgb = Image.new("RGB", rgb.size, (0, 0, 0))
+    opx = out_rgb.load()
+    apx = rgba.load()
+
+    for y in range(rgb.height):
+        for x in range(rgb.width):
+            r, g, b = px[x, y]
+            mn, mx = min(r, g, b), max(r, g, b)
+            # Neutral light background -> transparent / pure black
+            if mn > 170 and (mx - mn) < 42:
+                continue
+            if burgundy:
+                if r > g + 18 and g > 95:
+                    # Anti-aliased outer edge -> soft deep Burgundy wine
+                    alpha = max(0, min(255, int((255 - g) * 2.2)))
+                    cr, cg, cb = 104, 12, 34
+                    opx[x, y] = (cr, cg, cb)
+                    apx[x, y] = (cr, cg, cb, alpha)
+                else:
+                    # Preserve natural shading while shifting pure red -> rich Burgundy (#800020..#9E1938)
+                    lum = max(0.28, min(1.12, r / 172.0))
+                    cr = min(255, int(146 * lum))
+                    cg = min(255, int(16 * lum))
+                    cb = min(255, int(48 * lum))
+                    opx[x, y] = (cr, cg, cb)
+                    apx[x, y] = (cr, cg, cb, 255)
+            else:
+                if r > g + 18 and g > 95:
+                    alpha = max(0, min(255, int((255 - g) * 2.2)))
+                    cr, cg, cb = max(120, r - 30), max(10, g // 5), max(10, b // 5)
+                    opx[x, y] = (cr, cg, cb)
+                    apx[x, y] = (cr, cg, cb, alpha)
+                else:
+                    opx[x, y] = (r, g, b)
+                    apx[x, y] = (r, g, b, 255)
+    return out_rgb, rgba
 
 
 def color_dist_sq(c1: tuple[int, int, int], c2: tuple[int, int, int]) -> int:
@@ -303,10 +354,18 @@ def main() -> None:
     raw = Image.open(args.source).convert("RGB")
     trimmed = trim_black_border(raw)
 
-    # Pre-render crisp quadrant sub-pixel presets:
-    # default/compact: 30 cols x 15 rows (60x30 = 1,800 sub-pixels, visually square)
-    # large: 60 cols x 30 rows (120x60 = 7,200 sub-pixels)
-    # ultra: 84 cols x 42 rows (168x84 = 14,112 sub-pixels)
+    # Keep Yoriichi face portrait preset for --face
+    (args.out_dir / "yoriichi-face.ansi").write_text(render_quadrant_ansi(trimmed, cols=30), encoding="utf-8")
+
+    # Render Demon Slayer Mark (with white background stripped) as primary sunfetch art
+    mark_src = args.out_dir / "yoriichi-mark.jpg"
+    if mark_src.is_file():
+        mark_rgb, mark_rgba = strip_white_bg(Image.open(mark_src))
+        primary = trim_black_border(mark_rgb)
+        mark_rgba.save(args.out_dir / "yoriichi-mark.png", format="PNG")
+    else:
+        primary = trimmed
+
     presets = {
         "yoriichi-portrait-compact.ansi": 30,
         "yoriichi-portrait.ansi": 30,
@@ -314,7 +373,7 @@ def main() -> None:
         "yoriichi-portrait-ultra.ansi": 84,
     }
     for filename, cols in presets.items():
-        (args.out_dir / filename).write_text(render_quadrant_ansi(trimmed, cols=cols), encoding="utf-8")
+        (args.out_dir / filename).write_text(render_quadrant_ansi(primary, cols=cols), encoding="utf-8")
 
     build_kitty_wallpaper(trimmed, args.out_dir / "yoriichi-bg.png")
     build_strike_sound(args.out_dir / "nichirin-strike.wav")

@@ -271,18 +271,29 @@ def build_info_lines() -> list[str]:
     return lines
 
 
-def render_hd_kitty() -> int:
-    jpg = ASSETS_DIR / "yoriichi.jpg"
-    if not jpg.is_file() or not shutil.which("kitten"):
+def render_hd_kitty(use_face: bool = False) -> int:
+    img = ASSETS_DIR / ("yoriichi.jpg" if use_face else "yoriichi-mark.png")
+    if not img.is_file():
+        img = ASSETS_DIR / "yoriichi.jpg"
+    if not img.is_file() or not shutil.which("kitten"):
         return 1
-    subprocess.run(["kitten", "icat", "--align", "left", str(jpg)], check=False)
+    subprocess.run(["kitten", "icat", "--align", "left", str(img)], check=False)
     for line in build_info_lines():
         print(f"  {line}")
     return 0
 
 
-def select_layout(cols: int, large: bool, ultra: bool) -> tuple[str, Path | None, int]:
+def select_layout(cols: int, large: bool, ultra: bool, use_face: bool = False) -> tuple[str, Path | None, int]:
     """Choose side-by-side whenever >=58 cols so portrait and info sit side-by-side."""
+    if use_face:
+        face = ASSETS_DIR / "yoriichi-face.ansi"
+        if face.is_file():
+            if cols >= 58:
+                return "side", face, 30
+            if cols >= 34:
+                return "stacked", face, 30
+            return "info", None, 0
+
     if ultra and cols >= 88:
         p = ASSETS_DIR / "yoriichi-portrait-ultra.ansi"
         if p.is_file():
@@ -303,19 +314,25 @@ def select_layout(cols: int, large: bool, ultra: bool) -> tuple[str, Path | None
 def main() -> int:
     signal.signal(signal.SIGPIPE, signal.SIG_DFL)
     parser = argparse.ArgumentParser(description="Yoriichi Tsugikuni terminal dashboard")
-    parser.add_argument("--hd", action="store_true", help="Render full-resolution Kitty icat portrait")
+    parser.add_argument("--hd", action="store_true", help="Render full-resolution Kitty icat image")
+    parser.add_argument("--face", action="store_true", help="Use Yoriichi face portrait instead of Demon Slayer Mark")
     parser.add_argument("--large", action="store_true", help="Render 60x30 (120x60 sub-pixel) quadrant portrait")
     parser.add_argument("--ultra", action="store_true", help="Render 84x42 (168x84 sub-pixel) quadrant portrait")
     parser.add_argument("--compact", action="store_true", help="Use default 30-wide portrait")
     args = parser.parse_args()
 
     if args.hd and (os.environ.get("KITTY_WINDOW_ID") or "kitty" in os.environ.get("TERM", "")):
-        if render_hd_kitty() == 0:
+        if render_hd_kitty(use_face=args.face) == 0:
             return 0
 
     cols = shutil.get_terminal_size((100, 30)).columns
     info = build_info_lines()
-    layout, portrait_file, art_width = select_layout(cols, large=args.large and not args.compact, ultra=args.ultra and not args.compact)
+    layout, portrait_file, art_width = select_layout(
+        cols,
+        large=args.large and not args.compact,
+        ultra=args.ultra and not args.compact,
+        use_face=args.face,
+    )
 
     if portrait_file is None or not portrait_file.is_file():
         print()

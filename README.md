@@ -24,7 +24,7 @@ curl -fsSL https://raw.githubusercontent.com/himanshYou2003/yoriichi-terminal/ma
 - `nichirin-3d`: Real-time 3D spinning Nichirin katana wrapped in a helical flame vortex.
 - `tw`: Transparent World X-Ray system cockpit (CPU/MEM/Net rates, open listening ports, clickable process table with `[s]` Sever).
 - `sun-hub` (or press `Alt+Y` in `zsh`, or `prefix + y` in `tmux`): Clickable + keyboard interactive launcher for all tools.
-- `sunfetch` (`--hd` in Kitty for native pixel graphics, `--large`, `--ultra`): Displays your 24-bit Yoriichi portrait alongside system vitals and Slayer Rank progression.
+- `sunfetch` (`--hd` in Kitty for native pixel graphics, `--face` for Yoriichi face portrait, `--large`, `--ultra`): Displays your 24-bit Burgundy Demon Slayer Mark alongside system vitals and Slayer Rank progression.
 - `hinokami [1-13 | --all]`: Animated Sun Breathing katana slash & showcase of the 13 Forms.
 - `tcb [minutes] [--bg]`: Total Concentration Breathing interactive live countdown bar (`q` to stop, syncs countdown to the `tmux` top bar, styled desktop notification on completion).
 - `sun-palette`: True-color palette preview, Nerd Font glyph check, and installed CLI diagnostics.
